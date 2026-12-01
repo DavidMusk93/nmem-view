@@ -8,7 +8,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::Extension;
 use axum::{Json, Router};
-use futures_util::stream::Stream;
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -16,7 +15,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::{errors::BroadcastStreamRecvError, BroadcastStream};
 use tokio_stream::StreamExt;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
@@ -97,7 +96,7 @@ pub fn normalize_base_path(raw: &str) -> String {
 pub fn build_router(state: AppState, base_path: &str) -> Router {
     let base = normalize_base_path(base_path);
     let mount = |path: &str| format!("{base}{path}");
-    Router::new()
+    let compressed = Router::new()
         .route(&mount("/api/health"), get(health))
         .route(&mount("/api/auth/status"), get(auth_status))
         .route(&mount("/api/auth/login"), post(auth_login))
@@ -113,10 +112,15 @@ pub fn build_router(state: AppState, base_path: &str) -> Router {
             get(list_memory_shares).post(create_memory_share),
         )
         .route(&mount("/api/shares/:token"), delete(revoke_share))
-        .route(&mount("/api/events"), get(sse_events))
         .fallback(serve_spa)
         .layer(Extension(base.clone()))
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new());
+
+    // Keep SSE route outside CompressionLayer so proxies & browsers receive
+    // unbuffered chunks immediately without gzip flush stalls.
+    Router::new()
+        .route(&mount("/api/events"), get(sse_events))
+        .merge(compressed)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -572,21 +576,80 @@ async fn get_public_share(
 async fn sse_events(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     require_auth(&state, &headers)?;
     let rx = state.events_tx.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+    let (watermark_seq, store_gen) = state.edge_db.current_watermark().unwrap_or((0, 0));
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<i64>().ok());
+
+    let mut initial_events: Vec<Result<Event, Infallible>> = vec![Ok(Event::default()
+        .event("ready")
+        .id(watermark_seq.to_string())
+        .retry(Duration::from_secs(3))
+        .data(
+            serde_json::json!({
+                "seq": watermark_seq,
+                "store_generation": store_gen,
+            })
+            .to_string(),
+        ))];
+
+    if let Some(prev_id) = last_event_id {
+        if watermark_seq > prev_id {
+            initial_events.push(Ok(Event::default()
+                .event("resync_required")
+                .id(watermark_seq.to_string())
+                .data(
+                    serde_json::json!({
+                        "reason": "missed_events_on_reconnect",
+                        "seq": watermark_seq,
+                        "store_generation": store_gen,
+                    })
+                    .to_string(),
+                )));
+        }
+    }
+
+    let initial_stream = futures_util::stream::iter(initial_events);
+    let live_stream = BroadcastStream::new(rx).filter_map(|item| match item {
         Ok(ev) => {
             let payload = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-            Some(Ok(Event::default().event("change").data(payload)))
+            Some(Ok(Event::default()
+                .event("change")
+                .id(ev.seq.to_string())
+                .data(payload)))
         }
-        Err(_) => None,
+        Err(BroadcastStreamRecvError::Lagged(skipped)) => {
+            Some(Ok(Event::default().event("resync_required").data(
+                serde_json::json!({
+                    "reason": "lagged",
+                    "skipped": skipped,
+                })
+                .to_string(),
+            )))
+        }
     });
-    Ok(Sse::new(stream).keep_alive(
+
+    let stream = initial_stream.chain(live_stream);
+    let sse = Sse::new(stream).keep_alive(
         KeepAlive::new()
-            .interval(Duration::from_secs(20))
+            .interval(Duration::from_secs(15))
             .text("ping"),
-    ))
+    );
+
+    let mut resp = sse.into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    Ok(resp)
 }
 
 async fn serve_spa(uri: Uri, Extension(base): Extension<String>) -> Response {

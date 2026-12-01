@@ -72,13 +72,13 @@ export const App: React.FC = () => {
 
 const AuthenticatedApp: React.FC = () => {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    const saved = localStorage.getItem('nmem_view_theme');
-    return saved === 'light' ? 'light' : 'dark';
+    const saved = localStorage.getItem('nmem_view_theme_v2');
+    return saved === 'dark' ? 'dark' : 'light';
   });
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('nmem_view_theme', theme);
+    localStorage.setItem('nmem_view_theme_v2', theme);
   }, [theme]);
 
   const [auth, setAuth] = useState<AuthStatus | null>(null);
@@ -107,6 +107,7 @@ const AuthenticatedApp: React.FC = () => {
   const [shareOpen, setShareOpen] = useState(false);
 
   const [sseConnected, setSseConnected] = useState(false);
+  const [tagsOpen, setTagsOpen] = useState(false);
   const [liveToast, setLiveToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -261,32 +262,67 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [selectedId, graphDepth, auth?.authenticated, loadDetailAndGraph]);
 
-  // Subscribe to SSE live updates pushed by SQLite triggers / WAL watcher
+  // Stable refs so EventSource stays open across selection/filter changes (nmem SSE best practice)
+  const latestHandlersRef = useRef({
+    loadFirstPage,
+    loadDetailAndGraph,
+    selectedId,
+    graphDepth,
+  });
+  latestHandlersRef.current = {
+    loadFirstPage,
+    loadDetailAndGraph,
+    selectedId,
+    graphDepth,
+  };
+
+  // Subscribe ONCE per authenticated session; coalesce bursty trigger writes
   useEffect(() => {
     if (!auth?.authenticated) return;
+    let resyncTimer: number | null = null;
+    const scheduleRefresh = () => {
+      if (resyncTimer) window.clearTimeout(resyncTimer);
+      resyncTimer = window.setTimeout(() => {
+        resyncTimer = null;
+        clearVolatileCaches();
+        const { loadFirstPage: reloadList, loadDetailAndGraph: reloadDetail, selectedId: curId, graphDepth: curDepth } =
+          latestHandlersRef.current;
+        void reloadList();
+        if (curId) {
+          void reloadDetail(curId, curDepth);
+        }
+      }, 280);
+    };
+
     const es = new EventSource(withBase('/api/events'));
     es.onopen = () => setSseConnected(true);
-    es.onerror = () => setSseConnected(false);
+    es.addEventListener('ready', () => setSseConnected(true));
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) {
+        setSseConnected(false);
+      }
+    };
+    es.addEventListener('resync_required', () => {
+      setSseConnected(true);
+      scheduleRefresh();
+    });
     es.addEventListener('change', (ev) => {
       try {
         const data = JSON.parse((ev as MessageEvent).data) as ChangeEvent;
-        setLiveToast(`检测到数据库变更：${data.table_name} (${data.op}) · gen ${data.store_generation}`);
+        setLiveToast(`检测到变更：${data.table_name} (${data.op}) · 代际 #${data.store_generation}`);
         if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-        toastTimerRef.current = window.setTimeout(() => setLiveToast(null), 4000);
-        clearVolatileCaches();
-        void loadFirstPage();
-        if (selectedId) {
-          void loadDetailAndGraph(selectedId, graphDepth);
-        }
+        toastTimerRef.current = window.setTimeout(() => setLiveToast(null), 3500);
+        scheduleRefresh();
       } catch {
         // ignore parse error
       }
     });
     return () => {
+      if (resyncTimer) window.clearTimeout(resyncTimer);
       es.close();
       setSseConnected(false);
     };
-  }, [auth?.authenticated, loadFirstPage, loadDetailAndGraph, selectedId, graphDepth]);
+  }, [auth?.authenticated]);
 
   const toggleTag = (label: string) => {
     setSelectedTags((prev) =>
@@ -427,37 +463,50 @@ const AuthenticatedApp: React.FC = () => {
           {tags.length > 0 && (
             <div className="tag-cloud">
               <div className="tag-cloud-header">
-                <span>
-                  <Tag size={12} /> 标签 ({tags.length})
-                </span>
+                <button
+                  type="button"
+                  className="tag-toggle-btn"
+                  onClick={() => setTagsOpen((v) => !v)}
+                >
+                  <Tag size={11} />
+                  <span>
+                    标签 ({tags.length})
+                    {selectedTags.length > 0 ? ` · 已选 ${selectedTags.length}` : ''}
+                  </span>
+                  <span className="tag-toggle-caret">{tagsOpen ? '收起' : '展开'}</span>
+                </button>
                 {selectedTags.length > 0 && (
                   <button
                     type="button"
                     className="link-reset"
                     onClick={() => setSelectedTags([])}
                   >
-                    清除筛选
+                    清除
                   </button>
                 )}
               </div>
-              <div className="tag-cloud-list">
-                {tags.slice(0, 28).map((t) => {
-                  const active = selectedTags.includes(t.label);
-                  const hue = tagHue(t.label);
-                  return (
-                    <button
-                      key={t.label}
-                      type="button"
-                      className={`tag-pill ${active ? 'active' : ''}`}
-                      style={{ '--tag-hue': hue } as React.CSSProperties}
-                      onClick={() => toggleTag(t.label)}
-                    >
-                      <span>{t.label}</span>
-                      <span className="tag-count">{t.count}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {(tagsOpen || selectedTags.length > 0) && (
+                <div className="tag-cloud-list">
+                  {(tagsOpen ? tags.slice(0, 32) : tags.filter((t) => selectedTags.includes(t.label))).map(
+                    (t) => {
+                      const active = selectedTags.includes(t.label);
+                      const hue = tagHue(t.label);
+                      return (
+                        <button
+                          key={t.label}
+                          type="button"
+                          className={`tag-pill ${active ? 'active' : ''}`}
+                          style={{ '--tag-hue': hue } as React.CSSProperties}
+                          onClick={() => toggleTag(t.label)}
+                        >
+                          <span>{t.label}</span>
+                          <span className="tag-count">{t.count}</span>
+                        </button>
+                      );
+                    },
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

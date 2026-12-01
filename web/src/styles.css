@@ -1,4 +1,32 @@
 :root,
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f5f5f7;
+  --bg-elev: rgba(255, 255, 255, 0.86);
+  --bg-card: #ffffff;
+  --bg-soft: #f2f2f7;
+  --bg-hover: #e8e8ed;
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.16);
+  --text: #1d1d1f;
+  --text-muted: #6e6e73;
+  --text-faint: #86868b;
+  --primary: #0071e3;
+  --primary-soft: rgba(0, 113, 227, 0.1);
+  --cyan: #0066cc;
+  --emerald: #1d8348;
+  --amber: #b45309;
+  --warm: #c47a2c;
+  --rose: #d92d20;
+  --violet: #6d28d9;
+  --sky: #0071e3;
+  --teal: #0f766e;
+  --orange: #c2410c;
+  --fuchsia: #7e22ce;
+  --code-bg: #fafafa;
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
+}
+
 [data-theme='dark'] {
   color-scheme: dark;
   --bg: #0f111a;
@@ -27,34 +55,6 @@
   --shadow: 0 24px 60px rgba(0, 0, 0, 0.52);
 }
 
-[data-theme='light'] {
-  color-scheme: light;
-  --bg: #f5f5f7;
-  --bg-elev: #ffffff;
-  --bg-card: #ffffff;
-  --bg-soft: #f2f2f7;
-  --bg-hover: #e8e9ef;
-  --border: rgba(15, 23, 42, 0.1);
-  --border-strong: rgba(15, 23, 42, 0.2);
-  --text: #1d1d1f;
-  --text-muted: #6e6e73;
-  --text-faint: #8e8e93;
-  --primary: #0071e3;
-  --primary-soft: rgba(0, 113, 227, 0.1);
-  --cyan: #1565c0;
-  --emerald: #2e7d32;
-  --amber: #c47a2c;
-  --warm: #c47a2c;
-  --rose: #c62828;
-  --violet: #6a1b9a;
-  --sky: #0071e3;
-  --teal: #2f8f83;
-  --orange: #ef6c00;
-  --fuchsia: #6a1b9a;
-  --code-bg: #f8fafc;
-  --shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
-}
-
 * {
   box-sizing: border-box;
 }
@@ -76,10 +76,10 @@ pre {
   font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* App Layout */
+/* App Layout — Apple split-view with high space efficiency */
 .app-shell {
   display: grid;
-  grid-template-columns: 360px 1fr;
+  grid-template-columns: 296px 1fr;
   height: 100vh;
   overflow: hidden;
 }
@@ -89,16 +89,18 @@ pre {
   flex-direction: column;
   border-right: 1px solid var(--border);
   background: var(--bg-elev);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
   height: 100vh;
   overflow: hidden;
 }
 
 .sidebar-top {
-  padding: 14px 14px 10px;
+  padding: 10px 10px 8px;
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 
 .brand-row {
@@ -318,34 +320,37 @@ pre {
 .memory-list {
   flex: 1;
   overflow-y: auto;
-  padding: 8px;
+  padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .memory-card {
   text-align: left;
   width: 100%;
-  border: 1px solid var(--border);
-  background: var(--bg-card);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 9px;
+  padding: 8px 10px;
   cursor: pointer;
   color: var(--text);
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  transition: border-color 0.15s, background 0.15s, transform 0.1s;
+  gap: 3px;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.1s ease-out;
 }
 
 .memory-card:hover {
-  border-color: var(--border-strong);
   background: var(--bg-soft);
 }
 
+.memory-card:active {
+  transform: scale(0.985);
+}
+
 .memory-card.selected {
-  border-color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
   background: var(--primary-soft);
 }
 
@@ -463,7 +468,7 @@ pre {
   justify-content: space-between;
 }
 
-/* Main Detail Pane */
+/* Main Detail Pane — fluid full-width Apple reading canvas */
 .main-pane {
   height: 100vh;
   overflow-y: auto;
@@ -471,12 +476,13 @@ pre {
 }
 
 .detail-scroll {
-  max-width: 1180px;
+  width: 100%;
+  max-width: 1440px;
   margin: 0 auto;
-  padding: 24px 32px 64px;
+  padding: 14px 22px 48px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
 }
 
 .empty-main,
@@ -540,13 +546,14 @@ pre {
 }
 
 .detail-hero {
-  background: var(--bg-elev);
+  background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 20px 22px;
+  padding: 14px 18px;
+  box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 .detail-hero-top {
@@ -616,9 +623,11 @@ pre {
 
 .detail-hero h1 {
   margin: 0;
-  font-size: 24px;
-  line-height: 1.3;
-  letter-spacing: -0.02em;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  font-optical-sizing: auto;
 }
 
 .detail-meta-row {
@@ -953,15 +962,15 @@ pre {
 
 .rich-md-layout.with-toc {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 210px;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1fr) 180px;
+  gap: 14px;
   align-items: start;
 }
 
 .rich-md-content {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -1399,6 +1408,16 @@ pre {
 
 .ascii-edge.dimmed {
   opacity: 0.18;
+}
+
+.ascii-edge.bypass path {
+  opacity: 0.85;
+}
+
+.ascii-edge-pill {
+  fill: var(--bg-card);
+  stroke: var(--border-strong);
+  stroke-width: 1;
 }
 
 .ascii-edge-label {
@@ -2167,4 +2186,53 @@ pre {
 .detail-markdown-panel {
   max-width: 980px;
   margin: 0 auto;
+}
+
+/* Apple-design polish: collapsible tag trigger, instant press feedback, reduced motion/transparency */
+.tag-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.tag-toggle-btn:hover {
+  color: var(--text);
+}
+
+.tag-toggle-caret {
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.primary-btn:active,
+.primary-btn-sm:active,
+.ghost-btn-sm:active,
+.icon-btn-mini:active,
+.tag-pill:active,
+.tag-chip:active {
+  transform: scale(0.97);
+  transition: transform 100ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar,
+  .auth-card {
+    background: var(--bg-card);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
