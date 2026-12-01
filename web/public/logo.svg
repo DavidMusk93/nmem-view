@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="nv-bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171C26"/>
+      <stop offset="100%" stop-color="#0B0E14"/>
+    </linearGradient>
+    <radialGradient id="nv-glow" cx="0.74" cy="0.22" r="0.62">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#F59E0B" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#0B0E14" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="nv-edge" x1="28" y1="92" x2="100" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7AA2F7"/>
+      <stop offset="60%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#nv-bg)"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#nv-glow)"/>
+  <rect x="5" y="5" width="118" height="118" rx="27" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Immutable memory evolution graph motif: ancestor -> current -> branch -->
+  <path d="M36 86 C48 86, 52 64, 64 64 C76 64, 80 42, 92 42" stroke="url(#nv-edge)" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M64 64 C76 64, 80 86, 92 86" stroke="#7AA2F7" stroke-opacity="0.55" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="6 5"/>
+  <path d="M36 42 C48 42, 52 64, 64 64" stroke="#94A3B8" stroke-opacity="0.45" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Nodes -->
+  <circle cx="36" cy="86" r="9.5" fill="#1A1E2E" stroke="#7AA2F7" stroke-width="3"/>
+  <circle cx="36" cy="42" r="7.5" fill="#1A1E2E" stroke="#94A3B8" stroke-width="2.5"/>
+  <circle cx="64" cy="64" r="11" fill="#1A1E2E" stroke="#E2E8F0" stroke-width="3.2"/>
+  <circle cx="92" cy="86" r="8" fill="#1A1E2E" stroke="#7AA2F7" stroke-opacity="0.8" stroke-width="2.5"/>
+  <!-- Active terminal memory node in signature warm amber -->
+  <circle cx="92" cy="42" r="10.5" fill="#FBBF24"/>
+  <circle cx="92" cy="42" r="4.2" fill="#131620"/>
+</svg>

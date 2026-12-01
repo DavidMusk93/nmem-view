@@ -4,6 +4,12 @@ import { api } from '../api';
 import type { PublicSharePayload } from '../types';
 import { RichMarkdown } from './RichMarkdown';
 import { MemoryGraph } from './MemoryGraph';
+import {
+  evolutionStatusLabel,
+  profileLabel,
+  schemaTierLabel,
+  unitTypeLabel,
+} from '../labels';
 
 function formatCountdown(seconds: number): string {
   if (seconds <= 0) return '已过期';
@@ -96,20 +102,20 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
         <div className="detail-hero">
           <div className="detail-badges">
             <span className={`evo-pill status-${memory.summary.evolution.status}`}>
-              {memory.summary.evolution.status.toUpperCase()}
+              {evolutionStatusLabel(memory.summary.evolution.status)}
             </span>
-            <span className="unit-pill">{memory.summary.unit_type}</span>
-            <span className="schema-pill">schema: {memory.summary.structure.schema_tier}</span>
+            <span className="unit-pill">{unitTypeLabel(memory.summary.unit_type)}</span>
+            <span className="schema-pill">{schemaTierLabel(memory.summary.structure.schema_tier)}</span>
             {memory.summary.structure.profiles.map((p) => (
               <span key={p} className="profile-pill">
-                {p}
+                {profileLabel(p)}
               </span>
             ))}
           </div>
           <h1>{memory.summary.title}</h1>
           <div className="detail-meta-row">
             <code>{memory.summary.public_id}</code>
-            <span>digest: {memory.canonical_digest.slice(0, 12)}</span>
+            <span>摘要：{memory.canonical_digest.slice(0, 12)}</span>
           </div>
           {memory.summary.labels.length > 0 && (
             <div className="tag-row">

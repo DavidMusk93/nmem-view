@@ -1,56 +1,58 @@
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
-  --bg: #0b0f19;
-  --bg-elev: #111827;
-  --bg-card: #151d2e;
-  --bg-soft: #1b2538;
-  --bg-hover: #212d45;
-  --border: rgba(148, 163, 184, 0.16);
-  --border-strong: rgba(148, 163, 184, 0.28);
-  --text: #e6edf7;
-  --text-muted: #94a3b8;
-  --text-faint: #64748b;
-  --primary: #6366f1;
-  --primary-soft: rgba(99, 102, 241, 0.16);
-  --cyan: #22d3ee;
-  --emerald: #34d399;
-  --amber: #fbbf24;
-  --rose: #fb7185;
-  --violet: #a78bfa;
-  --sky: #38bdf8;
-  --teal: #2dd4bf;
-  --orange: #fb923c;
-  --fuchsia: #e879f9;
-  --code-bg: #0d1322;
-  --shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --bg: #0f111a;
+  --bg-elev: #131620;
+  --bg-card: #1a1e2e;
+  --bg-soft: #1f2436;
+  --bg-hover: #242a40;
+  --border: #293048;
+  --border-strong: #374160;
+  --text: #e2e8f0;
+  --text-muted: #8b95b2;
+  --text-faint: #66708f;
+  --primary: #7aa2f7;
+  --primary-soft: rgba(122, 162, 247, 0.14);
+  --cyan: #7dcfff;
+  --emerald: #9ece6a;
+  --amber: #e0af68;
+  --warm: #fbbf24;
+  --rose: #f7768e;
+  --violet: #bb9af7;
+  --sky: #7aa2f7;
+  --teal: #73daca;
+  --orange: #ff9e64;
+  --fuchsia: #bb9af7;
+  --code-bg: #0c0f18;
+  --shadow: 0 24px 60px rgba(0, 0, 0, 0.52);
 }
 
 [data-theme='light'] {
   color-scheme: light;
-  --bg: #f4f6fb;
+  --bg: #f5f5f7;
   --bg-elev: #ffffff;
   --bg-card: #ffffff;
-  --bg-soft: #f1f5f9;
-  --bg-hover: #e2e8f0;
+  --bg-soft: #f2f2f7;
+  --bg-hover: #e8e9ef;
   --border: rgba(15, 23, 42, 0.1);
   --border-strong: rgba(15, 23, 42, 0.2);
-  --text: #0f172a;
-  --text-muted: #475569;
-  --text-faint: #64748b;
-  --primary: #4f46e5;
-  --primary-soft: rgba(79, 70, 229, 0.1);
-  --cyan: #0891b2;
-  --emerald: #059669;
-  --amber: #d97706;
-  --rose: #e11d48;
-  --violet: #7c3aed;
-  --sky: #0284c7;
-  --teal: #0d9488;
-  --orange: #ea580c;
-  --fuchsia: #c026d3;
+  --text: #1d1d1f;
+  --text-muted: #6e6e73;
+  --text-faint: #8e8e93;
+  --primary: #0071e3;
+  --primary-soft: rgba(0, 113, 227, 0.1);
+  --cyan: #1565c0;
+  --emerald: #2e7d32;
+  --amber: #c47a2c;
+  --warm: #c47a2c;
+  --rose: #c62828;
+  --violet: #6a1b9a;
+  --sky: #0071e3;
+  --teal: #2f8f83;
+  --orange: #ef6c00;
+  --fuchsia: #6a1b9a;
   --code-bg: #f8fafc;
-  --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  --shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
 }
 
 * {
@@ -111,12 +113,17 @@ pre {
   align-items: center;
   gap: 8px;
   font-weight: 700;
-  font-size: 16px;
-  letter-spacing: -0.02em;
+  font-size: 15px;
+  letter-spacing: 0.01em;
 }
 
-.brand-icon {
-  color: var(--primary);
+.brand-logo {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: block;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 .brand-actions {
@@ -1690,88 +1697,208 @@ pre {
   gap: 5px;
 }
 
-/* Login Page */
-.login-page {
+/* OTP Lock Overlay (inherited from oterm design language) */
+.auth-overlay {
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
-  background: radial-gradient(circle at top, rgba(99, 102, 241, 0.18), transparent 55%), var(--bg);
+  padding: 16px;
+  background:
+    radial-gradient(circle at 72% 18%, rgba(245, 158, 11, 0.09), transparent 46%),
+    radial-gradient(circle at 24% 82%, rgba(122, 162, 247, 0.1), transparent 48%),
+    var(--bg);
 }
 
-.login-card {
-  width: min(400px, 100%);
-  background: var(--bg-elev);
-  border: 1px solid var(--border-strong);
-  border-radius: 18px;
-  padding: 28px;
+.auth-card {
+  width: 100%;
+  max-width: 380px;
+  background: color-mix(in srgb, var(--bg-card) 94%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 28px 24px 22px;
   box-shadow: var(--shadow);
   text-align: center;
 }
 
-.login-icon {
-  width: 54px;
-  height: 54px;
-  margin: 0 auto 14px;
-  border-radius: 14px;
-  background: var(--primary-soft);
-  color: var(--primary);
+.auth-logo {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 
-.login-card h1 {
-  margin: 0 0 6px;
-  font-size: 22px;
+.auth-logo-img {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  display: block;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
-.login-subtitle {
+.auth-logo-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0.03em;
+}
+
+.auth-prompt {
+  color: var(--warm);
+}
+
+.auth-card h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.auth-subtitle {
   margin: 0 0 20px;
   font-size: 13px;
   color: var(--text-muted);
   line-height: 1.5;
 }
 
-.otp-input-wrap {
+.auth-form {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 11px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-card);
-  margin-bottom: 14px;
-  color: var(--text-muted);
+  gap: 12px;
 }
 
-.otp-input {
-  flex: 1;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--text);
+.otp-boxes {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  justify-content: center;
+  gap: clamp(4px, 1.4vw, 8px);
+  width: 100%;
+  max-width: 330px;
+  cursor: text;
+}
+
+.otp-hidden-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  z-index: 2;
+  cursor: text;
+  font-size: 16px;
+  caret-color: transparent;
+}
+
+.otp-slot {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--code-bg);
+  border: 1.5px solid var(--border-strong);
+  border-radius: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 24px;
-  letter-spacing: 0.36em;
-  text-align: center;
-  font-family: ui-monospace, monospace;
+  font-weight: 600;
+  color: var(--text);
+  user-select: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.otp-slot.active {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+  background: var(--bg-soft);
+}
+
+.otp-slot.active::after {
+  content: "";
+  position: absolute;
+  width: 2px;
+  height: 24px;
+  border-radius: 1px;
+  background: var(--primary);
+  animation: otp-caret 1s steps(1, end) infinite;
+}
+
+.otp-slot.filled {
+  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+  background: var(--bg-soft);
+}
+
+.otp-boxes.verifying .otp-slot {
+  border-color: var(--primary);
+  opacity: 0.72;
+}
+
+.otp-boxes.error .otp-slot {
+  border-color: var(--rose);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--rose) 22%, transparent);
+}
+
+.otp-boxes.shake {
+  animation: otp-shake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes otp-caret {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+@keyframes otp-shake {
+  10%, 90% { transform: translateX(-2px); }
+  20%, 80% { transform: translateX(4px); }
+  30%, 50%, 70% { transform: translateX(-6px); }
+  40%, 60% { transform: translateX(6px); }
+}
+
+.otp-status {
+  font-size: 12px;
+  color: var(--primary);
+  letter-spacing: 0.02em;
+}
+
+.auth-error {
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--rose);
+  background: color-mix(in srgb, var(--rose) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rose) 32%, transparent);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.auth-footnote {
+  margin-top: 18px;
+  font-size: 11px;
+  color: var(--text-faint);
 }
 
 .inline-error {
   margin-bottom: 12px;
   padding: 8px 12px;
   border-radius: 8px;
-  background: rgba(251, 113, 133, 0.14);
-  border: 1px solid rgba(251, 113, 133, 0.35);
+  background: color-mix(in srgb, var(--rose) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rose) 35%, transparent);
   color: var(--rose);
   font-size: 12.5px;
 }
 
-.login-footnote {
-  margin-top: 16px;
-  font-size: 11.5px;
-  color: var(--text-faint);
+.memory-time,
+.tag-count,
+.rich-table-count,
+.share-stat,
+.sidebar-footer {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Shared Public Page */

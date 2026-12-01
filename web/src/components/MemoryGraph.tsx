@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { GitBranch, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import type { GraphEdge, GraphNode, MemoryGraphResponse } from '../types';
+import { evolutionStatusLabel, unitTypeLabel } from '../labels';
 
 interface PositionedNode extends GraphNode {
   x: number;
@@ -324,8 +325,8 @@ export const MemoryGraph: React.FC<{
               >
                 <rect width={node.w} height={node.h} rx={12} ry={12} className="rel-node-rect" />
                 <text x={14} y={24} className="rel-node-meta">
-                  {node.unit_type.toUpperCase()} · {node.evolution_status.toUpperCase()}
-                  {node.is_focus ? ' · CURRENT' : ''}
+                  {unitTypeLabel(node.unit_type)} · {evolutionStatusLabel(node.evolution_status)}
+                  {node.is_focus ? ' · 当前' : ''}
                 </text>
                 <text x={14} y={46} className="rel-node-title">
                   {titleTrim}

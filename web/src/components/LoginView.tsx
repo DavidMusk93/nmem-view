@@ -1,84 +1,125 @@
-import React, { useState } from 'react';
-import { KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+
+const OTP_LENGTH = 6;
 
 export const LoginView: React.FC<{ onSuccess: () => void }> = ({ onSuccess }) => {
   const [code, setCode] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [focused, setFocused] = useState(true);
+  const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [shaking, setShaking] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const submitCode = async (raw: string) => {
-    const cleaned = raw.replace(/\D/g, '').slice(0, 6);
-    if (cleaned.length !== 6) return;
-    setLoading(true);
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const triggerShake = () => {
+    setShaking(false);
+    window.requestAnimationFrame(() => {
+      setShaking(true);
+      window.setTimeout(() => setShaking(false), 400);
+    });
+  };
+
+  const submitCode = async (digits: string) => {
+    if (verifying || digits.length !== OTP_LENGTH) return;
+    setVerifying(true);
     setError(null);
     try {
-      await api.login(cleaned);
+      await api.login(digits);
       onSuccess();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'OTP 校验失败');
+      setError(err instanceof Error ? err.message : '动态口令校验失败，请重试');
       setCode('');
+      triggerShake();
+      window.setTimeout(() => inputRef.current?.focus(), 60);
     } finally {
-      setLoading(false);
+      setVerifying(false);
     }
   };
 
-  const handleChange = (val: string) => {
-    const digits = val.replace(/\D/g, '').slice(0, 6);
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (verifying) return;
+    const digits = e.target.value.replace(/\D/g, '').slice(0, OTP_LENGTH);
     setCode(digits);
-    setError(null);
-    if (digits.length === 6) {
+    if (digits.length > 0 && error) {
+      setError(null);
+    }
+    if (digits.length === OTP_LENGTH) {
       void submitCode(digits);
     }
   };
 
+  const activeIndex = Math.min(code.length, OTP_LENGTH - 1);
+
   return (
-    <div className="login-page">
-      <div className="login-card">
-        <div className="login-icon">
-          <ShieldCheck size={28} />
+    <div className="auth-overlay">
+      <div className="auth-card">
+        <div className="auth-logo">
+          <img className="auth-logo-img" src="./logo.svg" alt="nmem-view" width={64} height={64} />
+          <div className="auth-logo-text">
+            <span className="auth-prompt">◈</span> nmem-view
+          </div>
         </div>
-        <h1>nmem-view</h1>
-        <p className="login-subtitle">
-          不可变记忆库可视化视图 · 请输入认证器中的 6 位动态口令 (TOTP)
-        </p>
+
+        <h2>动态口令验证</h2>
+        <p className="auth-subtitle">请输入认证器中的 6 位 TOTP 验证码</p>
 
         <form
+          className="auth-form"
+          autoComplete="off"
           onSubmit={(e) => {
             e.preventDefault();
-            void submitCode(code);
+            if (code.length === OTP_LENGTH) void submitCode(code);
           }}
         >
-          <div className="otp-input-wrap">
-            <KeyRound size={17} />
+          <div
+            className={`otp-boxes ${verifying ? 'verifying' : ''} ${error ? 'error' : ''} ${
+              shaking ? 'shake' : ''
+            }`}
+            aria-label="6 位动态口令"
+            onClick={() => inputRef.current?.focus()}
+          >
             <input
+              ref={inputRef}
+              className="otp-hidden-input"
               type="text"
               inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={OTP_LENGTH}
               autoComplete="one-time-code"
-              autoFocus
-              maxLength={6}
+              aria-label="6 位 TOTP 验证码"
               value={code}
-              onChange={(e) => handleChange(e.target.value)}
-              placeholder="000000"
-              disabled={loading}
-              className="otp-input"
+              onChange={handleChange}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              disabled={verifying}
+              autoFocus
             />
+            {Array.from({ length: OTP_LENGTH }).map((_, idx) => {
+              const char = code[idx] ?? '';
+              const isFilled = char !== '';
+              const isActive = focused && !verifying && idx === activeIndex && !isFilled;
+              return (
+                <div
+                  key={idx}
+                  className={`otp-slot ${isFilled ? 'filled' : ''} ${isActive ? 'active' : ''}`}
+                >
+                  {char}
+                </div>
+              );
+            })}
           </div>
 
-          {error && <div className="inline-error">{error}</div>}
-
-          <button
-            type="submit"
-            className="primary-btn full-width"
-            disabled={loading || code.length !== 6}
-          >
-            <Lock size={15} />
-            {loading ? '正在验证...' : '验证并进入'}
-          </button>
+          {verifying && <div className="otp-status">正在验证…</div>}
         </form>
 
-        <div className="login-footnote">
-          使用 <code>nmem-view init-otp</code> 生成密钥并绑定 Authenticator
+        {error && <div className="auth-error">{error}</div>}
+
+        <div className="auth-footnote">
+          服务端绑定 TOTP · 只读不可变记忆视图 · SQLite 触发器实时推送
         </div>
       </div>
     </div>

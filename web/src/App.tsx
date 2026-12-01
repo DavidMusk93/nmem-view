@@ -13,7 +13,6 @@ import {
   RefreshCw,
   Search,
   Share2,
-  Sparkles,
   Sun,
   Tag,
   X,
@@ -36,6 +35,12 @@ import { RichMarkdown } from './components/RichMarkdown';
 import { MemoryGraph } from './components/MemoryGraph';
 import { ShareModal } from './components/ShareModal';
 import { MemoryHistory } from './components/MemoryHistory';
+import {
+  evolutionStatusLabel,
+  profileLabel,
+  schemaTierLabel,
+  unitTypeLabel,
+} from './labels';
 
 function formatRelativeTime(ms: number | null): string {
   if (!ms) return '—';
@@ -321,7 +326,7 @@ const AuthenticatedApp: React.FC = () => {
         <div className="sidebar-top">
           <div className="brand-row">
             <div className="brand-title">
-              <Sparkles size={18} className="brand-icon" />
+              <img className="brand-logo" src="./logo.svg" alt="nmem-view" width={22} height={22} />
               <span>nmem-view</span>
             </div>
             <div className="brand-actions">
@@ -334,7 +339,7 @@ const AuthenticatedApp: React.FC = () => {
                 }
               >
                 <i className="live-dot" />
-                {sseConnected ? (auth.triggers_installed ? 'Trigger Live' : 'Live') : 'Reconnecting'}
+                {sseConnected ? (auth.triggers_installed ? '实时推送' : '轮询同步') : '重连中'}
               </span>
               <button
                 type="button"
@@ -393,7 +398,7 @@ const AuthenticatedApp: React.FC = () => {
               <option value="">全部类型</option>
               {unitTypes.map((ut) => (
                 <option key={ut} value={ut}>
-                  {ut}
+                  {unitTypeLabel(ut)}
                 </option>
               ))}
             </select>
@@ -403,7 +408,7 @@ const AuthenticatedApp: React.FC = () => {
             {(
               [
                 ['all', '全部'],
-                ['active', '现行 Active'],
+                ['active', '现行'],
                 ['superseded', '已演进'],
                 ['disputed', '有争议'],
               ] as const
@@ -489,7 +494,7 @@ const AuthenticatedApp: React.FC = () => {
                 >
                   <div className="memory-card-top">
                     <span className={`evo-dot status-${mem.evolution.status}`} />
-                    <span className="memory-unit">{mem.unit_type}</span>
+                    <span className="memory-unit">{unitTypeLabel(mem.unit_type)}</span>
                     {mem.structure.has_ascii_diagram && (
                       <span className="mini-flag cyan" title="包含 ASCII 图表">
                         <Network size={10} />
@@ -538,7 +543,7 @@ const AuthenticatedApp: React.FC = () => {
         </div>
 
         <div className="sidebar-footer">
-          <span>store_gen #{storeGen}</span>
+          <span>代际 #{storeGen}</span>
           <span>内容不可变 · 只读视图</span>
         </div>
       </aside>
@@ -602,16 +607,16 @@ const AuthenticatedApp: React.FC = () => {
               <div className="detail-hero-top">
                 <div className="detail-badges">
                   <span className={`evo-pill status-${detail.summary.evolution.status}`}>
-                    {detail.summary.evolution.status.toUpperCase()}
+                    {evolutionStatusLabel(detail.summary.evolution.status)}
                   </span>
-                  <span className="unit-pill">{detail.summary.unit_type}</span>
+                  <span className="unit-pill">{unitTypeLabel(detail.summary.unit_type)}</span>
                   <span className="schema-pill">
                     <Layers size={11} />
-                    nmem-lint: {detail.summary.structure.schema_tier}
+                    {schemaTierLabel(detail.summary.structure.schema_tier)}
                   </span>
                   {detail.summary.structure.profiles.map((p) => (
                     <span key={p} className="profile-pill">
-                      {p}
+                      {profileLabel(p)}
                     </span>
                   ))}
                   {detail.summary.structure.has_latex && (
@@ -619,7 +624,7 @@ const AuthenticatedApp: React.FC = () => {
                   )}
                   {detail.summary.structure.has_ascii_diagram && (
                     <span className="feature-pill">
-                      ASCII Graph ×{detail.summary.structure.ascii_diagram_count}
+                      ASCII 图 ×{detail.summary.structure.ascii_diagram_count}
                     </span>
                   )}
                 </div>
@@ -648,7 +653,7 @@ const AuthenticatedApp: React.FC = () => {
 
               <div className="detail-meta-row">
                 <code>{detail.summary.public_id}</code>
-                <span>space: {detail.summary.space_id}</span>
+                <span>Space：{detail.summary.space_id}</span>
                 <span>
                   <Clock size={12} />{' '}
                   {new Date(
@@ -656,9 +661,9 @@ const AuthenticatedApp: React.FC = () => {
                   ).toLocaleString('zh-CN')}
                 </span>
                 <span title={detail.canonical_digest}>
-                  sha256: {detail.canonical_digest.slice(0, 12)}
+                  摘要：{detail.canonical_digest.slice(0, 12)}
                 </span>
-                <span>gen #{detail.summary.generation}</span>
+                <span>代际 #{detail.summary.generation}</span>
               </div>
 
               {detail.summary.labels.length > 0 && (

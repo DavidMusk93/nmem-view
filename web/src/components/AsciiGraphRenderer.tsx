@@ -563,11 +563,11 @@ export const AsciiGraphRenderer: React.FC<{ content: string; sectionHint?: strin
         <div className="ascii-toolbar-left">
           <span className="ascii-badge">
             <Network size={13} />
-            {sectionHint ? `${sectionHint} · ASCII Graph` : 'Interactive ASCII Graph'}
+            {sectionHint ? `${sectionHint} · ASCII 图` : '交互式 ASCII 图'}
           </span>
           {parsed && (
             <span className="ascii-meta">
-              {parsed.nodes.length} nodes · {parsed.edges.length} edges
+              {parsed.nodes.length} 节点 · {parsed.edges.length} 连线
             </span>
           )}
         </div>

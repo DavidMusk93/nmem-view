@@ -54,48 +54,48 @@ function getSectionTheme(heading: string | null): SectionTheme {
     return { accent: 'indigo', badge: '结论', icon: <Sparkles size={15} />, isConclusion: true };
   }
   if (['设计图', '设计', '架构图', '架构'].includes(h)) {
-    return { accent: 'cyan', badge: 'Design', icon: <Network size={15} /> };
+    return { accent: 'cyan', badge: '架构设计', icon: <Network size={15} /> };
   }
   if (['归因图', '归因', '故障链'].includes(h)) {
-    return { accent: 'rose', badge: 'Attribution', icon: <ShieldAlert size={15} /> };
+    return { accent: 'rose', badge: '归因分析', icon: <ShieldAlert size={15} /> };
   }
   if (['方案图', '方案', '修复方案'].includes(h)) {
-    return { accent: 'emerald', badge: 'Solution', icon: <Compass size={15} /> };
+    return { accent: 'emerald', badge: '方案', icon: <Compass size={15} /> };
   }
-  if (['流程图', '流程', '路径与机制', 'flow'].includes(h.toLowerCase()) || ['流程图', '流程', '路径与机制'].includes(h)) {
-    return { accent: 'amber', badge: 'Procedure', icon: <Layers size={15} /> };
+  if (['流程图', '流程', '路径与机制', 'flow'].includes(lower) || ['流程图', '流程', '路径与机制'].includes(h)) {
+    return { accent: 'amber', badge: '流程机制', icon: <Layers size={15} /> };
   }
   if (h === '证据' || lower === 'evidence') {
-    return { accent: 'teal', badge: 'Evidence', icon: <CheckCircle2 size={15} /> };
+    return { accent: 'teal', badge: '证据', icon: <CheckCircle2 size={15} /> };
   }
   if (h === '验证与复核') {
-    return { accent: 'emerald', badge: 'Verify', icon: <CheckCircle2 size={15} /> };
+    return { accent: 'emerald', badge: '验证复核', icon: <CheckCircle2 size={15} /> };
   }
   if (h === '关键指标口径' || lower === 'key metric calculations') {
-    return { accent: 'blue', badge: 'Metrics', icon: <Table2 size={15} /> };
+    return { accent: 'blue', badge: '指标口径', icon: <Table2 size={15} /> };
   }
   if (h === '不变量与边界' || lower === 'constraints') {
-    return { accent: 'orange', badge: 'Invariants', icon: <AlertTriangle size={15} /> };
+    return { accent: 'orange', badge: '不变量', icon: <AlertTriangle size={15} /> };
   }
   if (h === '影响与风险') {
-    return { accent: 'rose', badge: 'Risk', icon: <AlertTriangle size={15} /> };
+    return { accent: 'rose', badge: '风险', icon: <AlertTriangle size={15} /> };
   }
   if (h === '替代方案') {
-    return { accent: 'violet', badge: 'Trade-offs', icon: <Scale size={15} /> };
+    return { accent: 'violet', badge: '取舍对比', icon: <Scale size={15} /> };
   }
   if (h === '关联') {
-    return { accent: 'fuchsia', badge: 'Relations', icon: <GitBranch size={15} /> };
+    return { accent: 'fuchsia', badge: '记忆关联', icon: <GitBranch size={15} /> };
   }
   if (h === '剩余未知与演进条件') {
-    return { accent: 'purple', badge: 'Evolution', icon: <HelpCircle size={15} /> };
+    return { accent: 'purple', badge: '演进条件', icon: <HelpCircle size={15} /> };
   }
   if (h === '后续动作' || lower === 'next actions') {
-    return { accent: 'emerald', badge: 'Actions', icon: <ListChecks size={15} /> };
+    return { accent: 'emerald', badge: '后续动作', icon: <ListChecks size={15} /> };
   }
   if (h === '背景与范围' || lower === 'context') {
-    return { accent: 'sky', badge: 'Context', icon: <BookOpen size={15} /> };
+    return { accent: 'sky', badge: '背景范围', icon: <BookOpen size={15} /> };
   }
-  return { accent: 'slate', badge: 'Section', icon: <BookOpen size={15} /> };
+  return { accent: 'slate', badge: '小节', icon: <BookOpen size={15} /> };
 }
 
 function splitMarkdownSections(content: string): { h1: string | null; sections: SectionBlock[] } {
@@ -209,7 +209,7 @@ const InteractiveCodeBlock: React.FC<{
         <div className="rich-code-lang">
           <FileCode2 size={13} />
           <span>{lang || 'text'}</span>
-          <span className="rich-code-lines">{lineCount} lines</span>
+          <span className="rich-code-lines">{lineCount} 行</span>
         </div>
         <div className="rich-code-actions">
           <button
