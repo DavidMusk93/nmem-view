@@ -3,6 +3,7 @@
 // This is the primary reading aid for "what happened to this conclusion".
 import { ArrowRight, CheckCircle2, GitBranch, HelpCircle, XCircle } from 'lucide-react';
 import type { MemoryDetail, RelatedMemoryBrief } from '../types';
+import { evolutionStatusLabel } from '../labels';
 
 interface Props {
   detail: MemoryDetail;
@@ -65,15 +66,7 @@ export const MemoryHistory: React.FC<Props> = ({ detail, onNavigate }) => {
   const outbound = detail.outbound_relations.filter((r) => r.edge_id !== detail.summary.edge_id);
 
   if (inbound.length === 0 && outbound.length === 0) {
-    return (
-      <section className="history-panel empty">
-        <header>
-          <GitBranch size={13} />
-          <span>演进历史</span>
-        </header>
-        <p className="history-empty">这条记忆还没有被其他记忆引用、替代或确认。</p>
-      </section>
-    );
+    return null;
   }
 
   return (
@@ -81,7 +74,9 @@ export const MemoryHistory: React.FC<Props> = ({ detail, onNavigate }) => {
       <header>
         <GitBranch size={13} />
         <span>演进历史</span>
-        <span className={`evo-pill status-${evolution.status}`}>{evolution.status}</span>
+        <span className={`evo-pill status-${evolution.status}`}>
+          {evolutionStatusLabel(evolution.status)}
+        </span>
         <span className="history-stats">
           替代 {evolution.superseded_by.length} · 确认 {evolution.confirmed_by_count} · 存疑{' '}
           {evolution.disputed_by_count}

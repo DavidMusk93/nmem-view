@@ -361,7 +361,9 @@ export const RichMarkdown: React.FC<{
   const { sections } = useMemo(() => splitMarkdownSections(content), [content]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [showRaw, setShowRaw] = useState(false);
-  const [showToc, setShowToc] = useState(true);
+  const [showToc, setShowToc] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1440 : false,
+  );
   const [copiedAll, setCopiedAll] = useState(false);
 
   const toggleSection = (id: string) => {

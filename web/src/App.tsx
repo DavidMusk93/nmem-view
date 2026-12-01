@@ -362,7 +362,7 @@ const AuthenticatedApp: React.FC = () => {
         <div className="sidebar-top">
           <div className="brand-row">
             <div className="brand-title">
-              <img className="brand-logo" src="./logo.svg" alt="nmem-view" width={22} height={22} />
+              <img className="brand-logo" src={withBase('/logo.svg')} alt="nmem-view" width={22} height={22} />
               <span>nmem-view</span>
             </div>
             <div className="brand-actions">

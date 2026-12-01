@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { withBase } from '../base';
 
 const OTP_LENGTH = 6;
 
@@ -58,7 +59,7 @@ export const LoginView: React.FC<{ onSuccess: () => void }> = ({ onSuccess }) =>
     <div className="auth-overlay">
       <div className="auth-card">
         <div className="auth-logo">
-          <img className="auth-logo-img" src="./logo.svg" alt="nmem-view" width={64} height={64} />
+          <img className="auth-logo-img" src={withBase('/logo.svg')} alt="nmem-view" width={64} height={64} />
           <div className="auth-logo-text">
             <span className="auth-prompt">◈</span> nmem-view
           </div>
