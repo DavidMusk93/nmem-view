@@ -12,6 +12,8 @@ Read-only interactive web UI for [`nmem-edge`](https://github.com/DavidMusk93/nm
   - Color-coded collapsible sections with sticky outline TOC.
   - **Interactive ASCII Graph Renderer**: Parses `nmem-lint` ASCII diagrams (`[Node] -> [Node]`, `+---+` boxes, vertical/branched flows) into interactive color-coded SVG diagrams with node click path-highlighting, zoom, fullscreen, and 1-click toggle to colorized raw ASCII.
   - LaTeX formulas (`$...$` / `$$...$$` via KaTeX), syntax-highlighted code blocks with copy & wrap controls, sortable/filterable tables with automatic status badges, and clickable memory-ID links.
+- **Lazy Loading & Client Cache**: the memory list pages in 30-row slices with SQL-side `LIMIT/OFFSET` and infinite scroll; memory bodies are immutable, so the SPA keeps them in an LRU cache (30 min), list pages for 60 s, and relation subgraphs for 10 min, dropping the volatile caches on every SSE change event.
+- **BM25 Full-Text Search** (`NMEM_VIEW_SEARCH`): a side-car `fts5` index (trigram tokenizer, additive tables and triggers, never rewriting nmem-edge rows) ranks `q=` results by `bm25()`; queries shorter than three characters fall back to `LIKE`. The index is built once on first start and kept current by triggers.
 - **Single-Memory Relation Graph**: Multi-hop (1–3 hops) interactive SVG graph showing ancestors, successors, confirmations, disputes, and semantic neighbors.
 - **TOTP Authentication & TTL Share Links**: RFC 6238 6-digit TOTP login with replay protection and rate limiting; create revocable, time-bounded (TTL) read-only share links (`/s/:token`) with optional max-view limits and relation graph preview.
 
@@ -81,6 +83,26 @@ NMEM_VIEW_LISTEN=127.0.0.1:8787 \
 | `NMEM_VIEW_SECURE_COOKIE` | `false` | Set `Secure` attribute on session cookie (enable behind HTTPS) |
 | `NMEM_VIEW_PUBLIC_URL` | — | Public base URL prefix for generated share links |
 | `NMEM_VIEW_POLL_MS` | `1000` | Fallback change-detection poll interval in ms |
+
+## Performance
+
+Measured on a 4.7k-memory / 300 MB `nmem-edge` store (d2, 2026-12-01):
+
+| Request | Before | After |
+| --- | --- | --- |
+| `GET /api/memories?limit=30` | 13.0 s | 0.11 s |
+| `GET /api/memories?q=<3+ chars>` (BM25) | 19 s (LIKE) | 0.03 s |
+| `GET /api/memories?q=<2 chars>` (LIKE fallback) | 17 s | 0.23 s |
+| `GET /api/memories/:id` | 6.2 s | 0.02 s |
+| `GET /api/memories/:id/graph?depth=3` | 6.2 s | 0.02 s |
+
+The wins come from three changes: paging and counting in SQL instead of materialising
+every memory per request, loading labels/relations/public ids only for the rows on the
+requested page (walking the relationship graph breadth-first instead of building a global
+index), and resolving `remote_aliases` in bulk instead of with a correlated subquery per
+row. `cargo run --release --example sqlprobe -- <store.sqlite3> "<sql>"` runs SQL or
+`EXPLAIN QUERY PLAN` against an edge store with the bundled modern SQLite (the distro
+`sqlite3` cannot parse STRICT schemas).
 
 ## Sub-path Deployment
 

@@ -151,6 +151,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
     Json(serde_json::json!({
         "status": "ok",
         "triggers_installed": state.edge_db.triggers_installed(),
+        "search_installed": state.edge_db.search_installed(),
         "event_seq": seq,
         "store_generation": store_gen,
         "auth_enabled": state.auth_enabled(),
@@ -163,6 +164,7 @@ async fn auth_status(State(state): State<AppState>, headers: HeaderMap) -> impl 
         "auth_enabled": state.auth_enabled(),
         "authenticated": authenticated,
         "triggers_installed": state.edge_db.triggers_installed(),
+        "search_installed": state.edge_db.search_installed(),
         "public_url": state.public_url,
     }))
 }
@@ -310,7 +312,16 @@ async fn list_memories(
         .await
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(result))
+    let store_generation = result.store_generation;
+    let mut resp = Json(result).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=30, must-revalidate"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&format!("\"gen-{store_generation}\"")) {
+        resp.headers_mut().insert(header::ETAG, value);
+    }
+    Ok(resp)
 }
 
 async fn get_memory(
@@ -325,7 +336,29 @@ async fn get_memory(
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match detail {
-        Some(d) => Ok(Json(d)),
+        Some(d) => {
+            // Memories are immutable, so a memory body can be cached for a long
+            // time: the digest is its version, and SSE tells the client when the
+            // surrounding store changed.
+            let etag = format!("\"{}\"", d.canonical_digest);
+            if headers
+                .get(header::IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.split(',').any(|candidate| candidate.trim() == etag))
+            {
+                return Ok(StatusCode::NOT_MODIFIED.into_response());
+            }
+            let mut resp = Json(d).into_response();
+            let hdrs = resp.headers_mut();
+            if let Ok(value) = HeaderValue::from_str(&etag) {
+                hdrs.insert(header::ETAG, value);
+            }
+            hdrs.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=86400, must-revalidate"),
+            );
+            Ok(resp)
+        }
         None => Err(api_err(StatusCode::NOT_FOUND, "memory not found")),
     }
 }

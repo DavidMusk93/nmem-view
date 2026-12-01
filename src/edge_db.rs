@@ -158,6 +158,7 @@ pub struct EdgeDb {
     path: PathBuf,
     readonly: bool,
     triggers_installed: bool,
+    search_installed: bool,
 }
 
 impl EdgeDb {
@@ -170,6 +171,7 @@ impl EdgeDb {
             path,
             readonly,
             triggers_installed: false,
+            search_installed: false,
         };
         if !readonly {
             match db.install_triggers() {
@@ -183,6 +185,24 @@ impl EdgeDb {
                         "could not install SQLite triggers (falling back to read-only generation watcher)"
                     );
                     db.readonly = true;
+                }
+            }
+            if db.triggers_installed {
+                match db.install_search() {
+                    Ok(backfilled) => {
+                        db.search_installed = true;
+                        tracing::info!(
+                            path = %db.path.display(),
+                            backfilled_rows = backfilled,
+                            "installed nmem-view BM25 search index (fts5 trigram)"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "could not install fts5 search index (falling back to LIKE scanning)"
+                        );
+                    }
                 }
             }
         }
@@ -200,6 +220,10 @@ impl EdgeDb {
 
     pub fn triggers_installed(&self) -> bool {
         self.triggers_installed
+    }
+
+    pub fn search_installed(&self) -> bool {
+        self.search_installed
     }
 
     fn connect_ro(&self) -> Result<Connection> {
@@ -305,6 +329,97 @@ impl EdgeDb {
             ",
         )?;
         Ok(())
+    }
+
+    /// Build the side-car FTS5 index used for BM25 ranked search. The index is
+    /// additive (own virtual table + triggers) and never rewrites nmem-edge rows;
+    /// anything it cannot create leaves `search_installed = false` and search
+    /// degrades to LIKE scanning.
+    fn install_search(&self) -> Result<i64> {
+        let conn = self.connect_rw()?;
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS nmem_view_search USING fts5(
+                edge_id UNINDEXED,
+                title,
+                body,
+                labels,
+                tokenize = 'trigram'
+            );",
+        )?;
+        conn.execute_batch(
+            "
+            CREATE TRIGGER IF NOT EXISTS nmem_view_fts_ai
+            AFTER INSERT ON canonical_objects
+            BEGIN
+                DELETE FROM nmem_view_search WHERE edge_id = NEW.edge_id;
+                INSERT INTO nmem_view_search(edge_id, title, body, labels)
+                SELECT NEW.edge_id,
+                       COALESCE(json_extract(NEW.canonical_json, '$.title'), ''),
+                       COALESCE(json_extract(NEW.canonical_json, '$.content'), ''),
+                       COALESCE((SELECT group_concat(l.label, ' ') FROM object_labels l WHERE l.edge_id = NEW.edge_id), '')
+                WHERE NEW.object_type IN ('Memory', 'Crystal');
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS nmem_view_fts_au
+            AFTER UPDATE ON canonical_objects
+            BEGIN
+                DELETE FROM nmem_view_search WHERE edge_id = NEW.edge_id;
+                INSERT INTO nmem_view_search(edge_id, title, body, labels)
+                SELECT NEW.edge_id,
+                       COALESCE(json_extract(NEW.canonical_json, '$.title'), ''),
+                       COALESCE(json_extract(NEW.canonical_json, '$.content'), ''),
+                       COALESCE((SELECT group_concat(l.label, ' ') FROM object_labels l WHERE l.edge_id = NEW.edge_id), '')
+                WHERE NEW.object_type IN ('Memory', 'Crystal');
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS nmem_view_fts_ad
+            AFTER DELETE ON canonical_objects
+            BEGIN
+                DELETE FROM nmem_view_search WHERE edge_id = OLD.edge_id;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS nmem_view_fts_lbl_ai
+            AFTER INSERT ON object_labels
+            BEGIN
+                UPDATE nmem_view_search
+                SET labels = COALESCE((SELECT group_concat(l.label, ' ') FROM object_labels l WHERE l.edge_id = NEW.edge_id), '')
+                WHERE edge_id = NEW.edge_id;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS nmem_view_fts_lbl_ad
+            AFTER DELETE ON object_labels
+            BEGIN
+                UPDATE nmem_view_search
+                SET labels = COALESCE((SELECT group_concat(l.label, ' ') FROM object_labels l WHERE l.edge_id = OLD.edge_id), '')
+                WHERE edge_id = OLD.edge_id;
+            END;
+            ",
+        )?;
+
+        // Cheap freshness check (two COUNTs) instead of probing the FTS index per
+        // row: triggers keep the index in sync, so only a size mismatch needs a
+        // backfill pass.
+        let indexed: i64 =
+            conn.query_row("SELECT COUNT(*) FROM nmem_view_search", [], |r| r.get(0))?;
+        let total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM canonical_objects WHERE object_type IN ('Memory', 'Crystal')",
+            [],
+            |r| r.get(0),
+        )?;
+        let missing = (total - indexed).max(0);
+        if missing > 0 {
+            conn.execute_batch(
+                "INSERT INTO nmem_view_search(edge_id, title, body, labels)
+                 SELECT o.edge_id,
+                        COALESCE(json_extract(o.canonical_json, '$.title'), ''),
+                        COALESCE(json_extract(o.canonical_json, '$.content'), ''),
+                        COALESCE((SELECT group_concat(l.label, ' ') FROM object_labels l WHERE l.edge_id = o.edge_id), '')
+                 FROM canonical_objects AS o
+                 WHERE o.object_type IN ('Memory', 'Crystal')
+                   AND NOT EXISTS (SELECT 1 FROM nmem_view_search s WHERE s.edge_id = o.edge_id);",
+            )?;
+        }
+        Ok(missing)
     }
 
     pub fn current_watermark(&self) -> Result<(i64, i64)> {
@@ -448,10 +563,133 @@ impl EdgeDb {
         let conn = self.connect_ro()?;
         let store_generation = read_store_generation(&conn);
 
+        // unit_type and evolution status are computed from canonical_json and the
+        // relationship graph, so they cannot be pushed into SQL. Filtering on them
+        // takes the slower full-scan path; the common list/search path stays paged
+        // in SQL and only decorates the requested page.
+        let needs_post_filter = query
+            .unit_type
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+            || query
+                .evolution_status
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty() && s != "all");
+        if needs_post_filter {
+            return self.list_memories_full_scan(&conn, query, store_generation);
+        }
+
+        let limit = query.limit.clamp(1, 200) as i64;
+        let offset = query.offset as i64;
+
+        let text = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let fts_expr = text.and_then(|q| {
+            if self.search_installed {
+                fts_query_expr(q)
+            } else {
+                None
+            }
+        });
+
+        let mut from_sql = String::from("FROM canonical_objects AS o");
+        let mut where_sql = String::from(
+            "WHERE o.object_type IN ('Memory', 'Crystal')
+               AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.edge_id = o.edge_id)",
+        );
+        let mut order_sql = String::from(
+            "ORDER BY COALESCE(o.recorded_at_unix_ms, o.created_at_unix_ms) DESC, o.edge_id DESC",
+        );
+        let mut bind: Vec<SqlValue> = Vec::new();
+
+        if let Some(expr) = fts_expr {
+            from_sql.push_str(" JOIN nmem_view_search ON nmem_view_search.edge_id = o.edge_id");
+            bind.push(SqlValue::Text(expr));
+            where_sql.push_str(&format!(" AND nmem_view_search MATCH ?{}", bind.len()));
+            order_sql = String::from(
+                "ORDER BY bm25(nmem_view_search) ASC, COALESCE(o.recorded_at_unix_ms, o.created_at_unix_ms) DESC",
+            );
+        } else if let Some(q) = text {
+            bind.push(SqlValue::Text(format!("%{}%", q.to_lowercase())));
+            let idx = bind.len();
+            where_sql.push_str(&format!(
+                " AND (LOWER(o.canonical_json) LIKE ?{idx} OR LOWER(o.edge_id) LIKE ?{idx} OR o.edge_id IN (SELECT a.edge_id FROM remote_aliases a WHERE LOWER(a.remote_id) LIKE ?{idx}))"
+            ));
+        }
+
+        if let Some(space) = query.space_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            bind.push(SqlValue::Text(space.to_string()));
+            where_sql.push_str(&format!(" AND o.space_id = ?{}", bind.len()));
+        }
+        for tag in &query.tags {
+            let t = tag.trim();
+            if !t.is_empty() {
+                bind.push(SqlValue::Text(t.to_string()));
+                where_sql.push_str(&format!(
+                    " AND EXISTS (SELECT 1 FROM object_labels l WHERE l.edge_id = o.edge_id AND l.label = ?{})",
+                    bind.len()
+                ));
+            }
+        }
+
+        let total: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) {from_sql} {where_sql}"),
+            params_from_iter(bind.iter()),
+            |r| r.get(0),
+        )?;
+
+        let sql = format!(
+            "SELECT
+                o.edge_id,
+                NULL,
+                o.space_id,
+                o.canonical_json,
+                o.origin,
+                o.generation,
+                o.recorded_at_unix_ms,
+                o.event_start,
+                o.created_at_unix_ms,
+                o.updated_at_unix_ms
+             {from_sql}
+             {where_sql}
+             {order_sql}
+             LIMIT {limit} OFFSET {offset}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(bind.iter()), row_to_raw_object)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let ids: Vec<String> = rows.iter().map(|r| r.edge_id.clone()).collect();
+        let mut rows = rows;
+        attach_public_ids(&conn, &mut rows)?;
+        let labels_map = load_labels_for(&conn, &ids)?;
+        let rel_index = load_relationship_index_bfs(&conn, &ids, 1)?;
+        let items = rows
+            .iter()
+            .map(|row| build_memory_summary(row, &labels_map, &rel_index))
+            .collect();
+
+        Ok(MemoryListResponse {
+            items,
+            total: total.max(0) as usize,
+            store_generation,
+        })
+    }
+
+    /// Fallback for filters that need the whole result set (unit_type / evolution
+    /// status): scan, decorate, filter and page in memory.
+    fn list_memories_full_scan(
+        &self,
+        conn: &Connection,
+        query: &MemoryListQuery,
+        store_generation: i64,
+    ) -> Result<MemoryListResponse> {
         let mut sql = String::from(
             "SELECT
                 o.edge_id,
-                (SELECT a.remote_id FROM remote_aliases a WHERE a.edge_id = o.edge_id ORDER BY a.remote_identity, a.remote_id LIMIT 1),
+                NULL,
                 o.space_id,
                 o.canonical_json,
                 o.origin,
@@ -470,7 +708,6 @@ impl EdgeDb {
             bind.push(SqlValue::Text(space.to_string()));
             sql.push_str(&format!(" AND o.space_id = ?{}", bind.len()));
         }
-
         for tag in &query.tags {
             let t = tag.trim();
             if !t.is_empty() {
@@ -481,45 +718,32 @@ impl EdgeDb {
                 ));
             }
         }
-
         if let Some(q) = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let pattern = format!("%{}%", q.to_lowercase());
-            bind.push(SqlValue::Text(pattern));
+            bind.push(SqlValue::Text(format!("%{}%", q.to_lowercase())));
             let idx = bind.len();
             sql.push_str(&format!(
-                " AND (LOWER(o.canonical_json) LIKE ?{idx} OR LOWER(o.edge_id) LIKE ?{idx} OR EXISTS (SELECT 1 FROM remote_aliases a WHERE a.edge_id = o.edge_id AND LOWER(a.remote_id) LIKE ?{idx}))"
+                " AND (LOWER(o.canonical_json) LIKE ?{idx} OR LOWER(o.edge_id) LIKE ?{idx} OR o.edge_id IN (SELECT a.edge_id FROM remote_aliases a WHERE LOWER(a.remote_id) LIKE ?{idx}))"
             ));
         }
-
         sql.push_str(
             " ORDER BY COALESCE(o.recorded_at_unix_ms, o.created_at_unix_ms) DESC, o.edge_id DESC",
         );
 
         let mut stmt = conn.prepare(&sql)?;
-        let raw_rows: Vec<RawObjectRow> = stmt
-            .query_map(params_from_iter(bind), |row| {
-                Ok(RawObjectRow {
-                    edge_id: row.get(0)?,
-                    remote_id: row.get(1)?,
-                    space_id: row.get(2)?,
-                    canonical_json: row.get(3)?,
-                    origin: row.get(4)?,
-                    generation: row.get(5)?,
-                    recorded_at_unix_ms: row.get(6)?,
-                    event_start: row.get(7)?,
-                    created_at_unix_ms: row.get(8)?,
-                    updated_at_unix_ms: row.get(9)?,
-                })
-            })?
+        let rows = stmt
+            .query_map(params_from_iter(bind.iter()), row_to_raw_object)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let labels_map = load_all_labels(&conn)?;
-        let rel_index = load_relationship_index(&conn)?;
+        let ids: Vec<String> = rows.iter().map(|r| r.edge_id.clone()).collect();
+        let mut rows = rows;
+        attach_public_ids(conn, &mut rows)?;
+        let labels_map = load_labels_for(conn, &ids)?;
+        let rel_index = load_relationship_index_bfs(conn, &ids, 1)?;
 
-        let mut items = Vec::with_capacity(raw_rows.len());
-        for row in raw_rows {
-            let summary = build_memory_summary(&row, &labels_map, &rel_index);
-            if let Some(ut) = query.unit_type.as_deref().filter(|s| !s.is_empty()) {
+        let mut items = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let summary = build_memory_summary(row, &labels_map, &rel_index);
+            if let Some(ut) = query.unit_type.as_deref().filter(|s| !s.trim().is_empty()) {
                 if !summary.unit_type.eq_ignore_ascii_case(ut) {
                     continue;
                 }
@@ -527,7 +751,7 @@ impl EdgeDb {
             if let Some(st) = query
                 .evolution_status
                 .as_deref()
-                .filter(|s| !s.is_empty() && *s != "all")
+                .filter(|s| !s.trim().is_empty() && *s != "all")
             {
                 if summary.evolution.status != st {
                     continue;
@@ -556,7 +780,7 @@ impl EdgeDb {
             .query_row(
                 "SELECT
                     o.edge_id,
-                    (SELECT a.remote_id FROM remote_aliases a WHERE a.edge_id = o.edge_id ORDER BY a.remote_identity, a.remote_id LIMIT 1),
+                    NULL,
                     o.space_id,
                     o.canonical_json,
                     o.origin,
@@ -593,9 +817,14 @@ impl EdgeDb {
         let Some((row, canonical_digest)) = row else {
             return Ok(None);
         };
+        let row = RawObjectRow {
+            remote_id: load_public_ids(&conn, std::slice::from_ref(&edge_id))?.remove(&edge_id),
+            ..row
+        };
 
-        let labels_map = load_all_labels(&conn)?;
-        let rel_index = load_relationship_index(&conn)?;
+        let focus = [edge_id.clone()];
+        let labels_map = load_labels_for(&conn, &focus)?;
+        let rel_index = load_relationship_index_bfs(&conn, &focus, 1)?;
         let summary = build_memory_summary(&row, &labels_map, &rel_index);
         let parsed: Value = serde_json::from_str(&row.canonical_json).unwrap_or(Value::Null);
         let content = parsed
@@ -635,8 +864,8 @@ impl EdgeDb {
             return Ok(None);
         };
         let depth = max_depth.clamp(1, 4);
-        let rel_index = load_relationship_index(&conn)?;
-        let labels_map = load_all_labels(&conn)?;
+        let focus = [focus_edge_id.clone()];
+        let rel_index = load_relationship_index_bfs(&conn, &focus, depth)?;
 
         let mut visited: HashMap<String, usize> = HashMap::new();
         let mut queue: VecDeque<(String, usize)> = VecDeque::new();
@@ -661,6 +890,9 @@ impl EdgeDb {
                 }
             }
         }
+
+        let label_ids: Vec<String> = collected_edge_ids.iter().cloned().collect();
+        let labels_map = load_labels_for(&conn, &label_ids)?;
 
         let mut nodes = Vec::new();
         for eid in &collected_edge_ids {
@@ -797,111 +1029,215 @@ fn resolve_edge_id(conn: &Connection, id: &str) -> Result<Option<String>> {
     Ok(aliased)
 }
 
-fn load_all_labels(conn: &Connection) -> Result<HashMap<String, Vec<String>>> {
-    let mut map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut stmt = conn.prepare("SELECT edge_id, label FROM object_labels ORDER BY label ASC")?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (edge_id, label) in rows {
-        map.entry(edge_id).or_default().push(label);
+fn chunk_placeholders(len: usize) -> String {
+    std::iter::repeat_n("?", len).collect::<Vec<_>>().join(",")
+}
+
+fn row_to_raw_object(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawObjectRow> {
+    Ok(RawObjectRow {
+        edge_id: row.get(0)?,
+        remote_id: row.get(1)?,
+        space_id: row.get(2)?,
+        canonical_json: row.get(3)?,
+        origin: row.get(4)?,
+        generation: row.get(5)?,
+        recorded_at_unix_ms: row.get(6)?,
+        event_start: row.get(7)?,
+        created_at_unix_ms: row.get(8)?,
+        updated_at_unix_ms: row.get(9)?,
+    })
+}
+
+/// Resolve nmem-edge remote ids (public memory ids) for a bounded set of edge ids.
+/// `remote_aliases` has no index on `edge_id`, so the correlated subquery used
+/// per SELECT row costs a full scan of the alias table: bulk resolve instead.
+fn load_public_ids(conn: &Connection, ids: &[String]) -> Result<HashMap<String, String>> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    for chunk in ids.chunks(400) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let sql = format!(
+            "SELECT edge_id, remote_id FROM remote_aliases WHERE edge_id IN ({}) ORDER BY remote_identity, remote_id",
+            chunk_placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (edge_id, remote_id) in rows {
+            map.entry(edge_id).or_insert(remote_id);
+        }
     }
     Ok(map)
 }
 
-fn load_relationship_index(conn: &Connection) -> Result<RelationshipIndex> {
-    let mut node_meta = HashMap::new();
-    let mut obj_stmt = conn.prepare(
-        "SELECT
-            o.edge_id,
-            (SELECT a.remote_id FROM remote_aliases a WHERE a.edge_id = o.edge_id ORDER BY a.remote_identity, a.remote_id LIMIT 1),
-            o.canonical_json,
-            o.recorded_at_unix_ms
-         FROM canonical_objects AS o
-         WHERE o.object_type IN ('Memory', 'Crystal')
-           AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.edge_id = o.edge_id)",
-    )?;
-    let objs = obj_stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<i64>>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+fn attach_public_ids(conn: &Connection, rows: &mut [RawObjectRow]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = rows.iter().map(|r| r.edge_id.clone()).collect();
+    let mut aliases = load_public_ids(conn, &ids)?;
+    for row in rows.iter_mut() {
+        row.remote_id = aliases.remove(&row.edge_id);
+    }
+    Ok(())
+}
 
-    for (edge_id, remote_id, json_str, recorded_at) in objs {
-        let parsed: Value = serde_json::from_str(&json_str).unwrap_or(Value::Null);
-        let content = parsed
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let title = extract_title(&parsed, content, &edge_id);
-        let unit_type = parsed
-            .get("unit_type")
-            .and_then(Value::as_str)
-            .unwrap_or("memory")
-            .to_string();
-        let structure = infer_lint_structure(content, &unit_type);
-        let public_id = remote_id.unwrap_or_else(|| edge_id.clone());
-        node_meta.insert(
-            edge_id.clone(),
-            NodeMeta {
-                edge_id,
-                public_id,
-                title,
-                unit_type,
-                recorded_at_unix_ms: recorded_at,
-                profiles: structure.profiles,
-            },
+/// Labels for a bounded set of memories (never the whole table).
+fn load_labels_for(conn: &Connection, ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for chunk in ids.chunks(400) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let sql = format!(
+            "SELECT edge_id, label FROM object_labels WHERE edge_id IN ({}) ORDER BY label ASC",
+            chunk_placeholders(chunk.len())
         );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (edge_id, label) in rows {
+            map.entry(edge_id).or_default().push(label);
+        }
+    }
+    Ok(map)
+}
+
+fn load_node_meta(conn: &Connection, ids: &[String]) -> Result<HashMap<String, NodeMeta>> {
+    let mut meta: HashMap<String, NodeMeta> = HashMap::new();
+    let aliases = load_public_ids(conn, ids)?;
+    for chunk in ids.chunks(400) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let sql = format!(
+            "SELECT
+                o.edge_id,
+                o.canonical_json,
+                o.recorded_at_unix_ms
+             FROM canonical_objects AS o
+             WHERE o.edge_id IN ({})
+               AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.edge_id = o.edge_id)",
+            chunk_placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (edge_id, json_str, recorded_at) in rows {
+            let remote_id = aliases.get(&edge_id).cloned();
+            let parsed: Value = serde_json::from_str(&json_str).unwrap_or(Value::Null);
+            let content = parsed
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let title = extract_title(&parsed, content, &edge_id);
+            let unit_type = parsed
+                .get("unit_type")
+                .and_then(Value::as_str)
+                .unwrap_or("memory")
+                .to_string();
+            let structure = infer_lint_structure(content, &unit_type);
+            let public_id = remote_id.unwrap_or_else(|| edge_id.clone());
+            meta.insert(
+                edge_id.clone(),
+                NodeMeta {
+                    edge_id,
+                    public_id,
+                    title,
+                    unit_type,
+                    recorded_at_unix_ms: recorded_at,
+                    profiles: structure.profiles,
+                },
+            );
+        }
+    }
+    Ok(meta)
+}
+
+/// Walk the relationship graph outward from `focus` for `depth` hops and return
+/// only that subgraph: the whole store is never loaded for a list page or one
+/// memory's history panel.
+fn load_relationship_index_bfs(
+    conn: &Connection,
+    focus: &[String],
+    depth: usize,
+) -> Result<RelationshipIndex> {
+    let mut visited: BTreeSet<String> = focus.iter().cloned().collect();
+    let mut frontier: Vec<String> = focus.to_vec();
+    let mut all_edges: Vec<RawEdge> = Vec::new();
+    let mut seen_rels: HashSet<String> = HashSet::new();
+
+    for _ in 0..depth.max(1) {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next: Vec<String> = Vec::new();
+        for chunk in frontier.chunks(400) {
+            let ph = chunk_placeholders(chunk.len());
+            let sql = format!(
+                "SELECT relationship_id, from_edge_id, to_edge_id, relation_type
+                 FROM relationships
+                 WHERE from_edge_id IN ({ph}) OR to_edge_id IN ({ph})"
+            );
+            let mut binds: Vec<&String> = chunk.iter().collect();
+            binds.extend(chunk.iter());
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(params_from_iter(binds), |r| {
+                    Ok(RawEdge {
+                        relationship_id: r.get(0)?,
+                        from_edge_id: r.get(1)?,
+                        to_edge_id: r.get(2)?,
+                        relation_type: r.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for edge in rows {
+                if !seen_rels.insert(edge.relationship_id.clone()) {
+                    continue;
+                }
+                for id in [&edge.from_edge_id, &edge.to_edge_id] {
+                    if visited.insert(id.clone()) {
+                        next.push(id.clone());
+                    }
+                }
+                all_edges.push(edge);
+            }
+        }
+        frontier = next;
     }
 
-    let mut rel_stmt = conn.prepare(
-        "SELECT relationship_id, from_edge_id, to_edge_id, relation_type FROM relationships",
-    )?;
-    let all_edges: Vec<RawEdge> = rel_stmt
-        .query_map([], |r| {
-            Ok(RawEdge {
-                relationship_id: r.get(0)?,
-                from_edge_id: r.get(1)?,
-                to_edge_id: r.get(2)?,
-                relation_type: r.get(3)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let node_ids: Vec<String> = visited.into_iter().collect();
+    let node_meta = load_node_meta(conn, &node_ids)?;
 
     let mut inbound: HashMap<String, Vec<RelatedMemoryBrief>> = HashMap::new();
     let mut outbound: HashMap<String, Vec<RelatedMemoryBrief>> = HashMap::new();
-
     for edge in &all_edges {
         if let Some(from_meta) = node_meta.get(&edge.from_edge_id) {
             inbound
                 .entry(edge.to_edge_id.clone())
                 .or_default()
-                .push(RelatedMemoryBrief {
-                    edge_id: from_meta.edge_id.clone(),
-                    public_id: from_meta.public_id.clone(),
-                    title: from_meta.title.clone(),
-                    relation_type: edge.relation_type.clone(),
-                    unit_type: from_meta.unit_type.clone(),
-                    recorded_at_unix_ms: from_meta.recorded_at_unix_ms,
-                });
+                .push(related_brief(from_meta, &edge.relation_type));
         }
         if let Some(to_meta) = node_meta.get(&edge.to_edge_id) {
             outbound
                 .entry(edge.from_edge_id.clone())
                 .or_default()
-                .push(RelatedMemoryBrief {
-                    edge_id: to_meta.edge_id.clone(),
-                    public_id: to_meta.public_id.clone(),
-                    title: to_meta.title.clone(),
-                    relation_type: edge.relation_type.clone(),
-                    unit_type: to_meta.unit_type.clone(),
-                    recorded_at_unix_ms: to_meta.recorded_at_unix_ms,
-                });
+                .push(related_brief(to_meta, &edge.relation_type));
         }
     }
 
@@ -911,6 +1247,39 @@ fn load_relationship_index(conn: &Connection) -> Result<RelationshipIndex> {
         outbound,
         all_edges,
     })
+}
+
+fn related_brief(meta: &NodeMeta, relation_type: &str) -> RelatedMemoryBrief {
+    RelatedMemoryBrief {
+        edge_id: meta.edge_id.clone(),
+        public_id: meta.public_id.clone(),
+        title: meta.title.clone(),
+        relation_type: relation_type.to_string(),
+        unit_type: meta.unit_type.clone(),
+        recorded_at_unix_ms: meta.recorded_at_unix_ms,
+    }
+}
+
+/// Translate a user query into an fts5 MATCH expression. The trigram tokenizer
+/// needs at least three characters per term; shorter terms return `None` so the
+/// caller falls back to LIKE scanning instead of silently matching nothing.
+fn fts_query_expr(raw: &str) -> Option<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for term in raw.split_whitespace() {
+        let cleaned: String = term
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\'' | '*' | '(' | ')' | ':' | '^' | '-'))
+            .collect();
+        if cleaned.chars().count() < 3 {
+            return None;
+        }
+        terms.push(format!("\"{cleaned}\""));
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" AND "))
+    }
 }
 
 fn build_memory_summary(
