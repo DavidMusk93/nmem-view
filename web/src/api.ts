@@ -8,9 +8,10 @@ import type {
   SpaceSummary,
   TagCount,
 } from './types';
+import { withBase } from './base';
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(withBase(url), {
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',

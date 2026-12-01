@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Clock, Copy, Eye, Link2, Share2, Trash2, X } from 'lucide-react';
 import { api } from '../api';
+import { withBase } from '../base';
 import type { ShareLinkItem } from '../types';
 
 const TTL_PRESETS = [
@@ -94,7 +95,7 @@ export const ShareModal: React.FC<{
   const toAbsoluteUrl = (url: string) =>
     url.startsWith('http://') || url.startsWith('https://')
       ? url
-      : `${window.location.origin}${url}`;
+      : `${window.location.origin}${withBase(url)}`;
 
   const handleCopy = async (item: ShareLinkItem) => {
     await navigator.clipboard.writeText(toAbsoluteUrl(item.url));

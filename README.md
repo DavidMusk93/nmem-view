@@ -72,6 +72,7 @@ NMEM_VIEW_LISTEN=127.0.0.1:8787 \
 | `NMEM_VIEW_DB_PATH` | *(required)* | Path to `nmem-edge` `store.sqlite3` |
 | `NMEM_VIEW_STATE_DB` | `./nmem-view-state.sqlite3` | Separate SQLite DB for sessions & TTL shares |
 | `NMEM_VIEW_LISTEN` | `127.0.0.1:8787` | HTTP bind address |
+| `NMEM_VIEW_BASE_PATH` | — | URL prefix for sub-path deployments (e.g. `/nmem-view`); every route is mounted under it and the SPA must be built with the same value |
 | `NMEM_VIEW_DB_READONLY` | `false` | Open edge DB strictly read-only (skip trigger install; use generation polling) |
 | `NMEM_VIEW_TOTP_SECRET` | — | Base32 TOTP secret |
 | `NMEM_VIEW_TOTP_SECRET_FILE` | — | File containing Base32 TOTP secret |
@@ -80,6 +81,27 @@ NMEM_VIEW_LISTEN=127.0.0.1:8787 \
 | `NMEM_VIEW_SECURE_COOKIE` | `false` | Set `Secure` attribute on session cookie (enable behind HTTPS) |
 | `NMEM_VIEW_PUBLIC_URL` | — | Public base URL prefix for generated share links |
 | `NMEM_VIEW_POLL_MS` | `1000` | Fallback change-detection poll interval in ms |
+
+## Sub-path Deployment
+
+When a reverse proxy, tunnel, or CDN exposes nmem-view under a path prefix (for
+example `https://example.com/nmem-view`), build the SPA and run the server with
+the same prefix so that asset, API, SSE and share URLs all resolve inside it:
+
+```bash
+cd web && NMEM_VIEW_BASE_PATH=/nmem-view npm run build && cd ..
+cargo build --release
+NMEM_VIEW_BASE_PATH=/nmem-view \
+NMEM_VIEW_PUBLIC_URL=https://example.com/nmem-view \
+NMEM_VIEW_DB_PATH=/path/to/nmem-edge/store.sqlite3 \
+NMEM_VIEW_TOTP_SECRET_FILE=./totp.secret \
+  ./target/release/nmem-view serve
+```
+
+The prefix is normalized (`nmem-view`, `/nmem-view` and `/nmem-view/` are
+equivalent). Requests outside the prefix return `404`, so a prefix deployment
+owns exactly one mount point. Build without `NMEM_VIEW_BASE_PATH` for
+root-mounted serving.
 
 ## Quality Gates
 

@@ -83,12 +83,13 @@ async fn main() -> Result<()> {
                 failed_logins: Arc::new(Mutex::new(VecDeque::new())),
             };
 
-            let app = build_router(app_state);
+            let app = build_router(app_state, &cfg.base_path);
             let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
             tracing::info!(
                 listen = %cfg.listen,
                 db = %cfg.db_path.display(),
                 auth_enabled = !cfg.disable_auth,
+                base_path = %nmem_view::server::normalize_base_path(&cfg.base_path),
                 "nmem-view listening"
             );
             axum::serve(listener, app).await?;

@@ -6,6 +6,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
+use axum::Extension;
 use axum::{Json, Router};
 use futures_util::stream::Stream;
 use rust_embed::Embed;
@@ -84,25 +85,37 @@ impl AppState {
     }
 }
 
-pub fn build_router(state: AppState) -> Router {
+/// Normalize a configured URL prefix into `""` or `/segment[/segment...]`.
+pub fn normalize_base_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    format!("/{trimmed}")
+}
+
+pub fn build_router(state: AppState, base_path: &str) -> Router {
+    let base = normalize_base_path(base_path);
+    let mount = |path: &str| format!("{base}{path}");
     Router::new()
-        .route("/api/health", get(health))
-        .route("/api/auth/status", get(auth_status))
-        .route("/api/auth/login", post(auth_login))
-        .route("/api/auth/logout", post(auth_logout))
-        .route("/api/shares/public/:token", get(get_public_share))
-        .route("/api/spaces", get(list_spaces))
-        .route("/api/tags", get(list_tags))
-        .route("/api/memories", get(list_memories))
-        .route("/api/memories/:id", get(get_memory))
-        .route("/api/memories/:id/graph", get(get_memory_graph))
+        .route(&mount("/api/health"), get(health))
+        .route(&mount("/api/auth/status"), get(auth_status))
+        .route(&mount("/api/auth/login"), post(auth_login))
+        .route(&mount("/api/auth/logout"), post(auth_logout))
+        .route(&mount("/api/shares/public/:token"), get(get_public_share))
+        .route(&mount("/api/spaces"), get(list_spaces))
+        .route(&mount("/api/tags"), get(list_tags))
+        .route(&mount("/api/memories"), get(list_memories))
+        .route(&mount("/api/memories/:id"), get(get_memory))
+        .route(&mount("/api/memories/:id/graph"), get(get_memory_graph))
         .route(
-            "/api/memories/:id/shares",
+            &mount("/api/memories/:id/shares"),
             get(list_memory_shares).post(create_memory_share),
         )
-        .route("/api/shares/:token", delete(revoke_share))
-        .route("/api/events", get(sse_events))
+        .route(&mount("/api/shares/:token"), delete(revoke_share))
+        .route(&mount("/api/events"), get(sse_events))
         .fallback(serve_spa)
+        .layer(Extension(base.clone()))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -543,8 +556,11 @@ async fn sse_events(
     ))
 }
 
-async fn serve_spa(uri: Uri) -> Response {
-    let raw_path = uri.path().trim_start_matches('/');
+async fn serve_spa(uri: Uri, Extension(base): Extension<String>) -> Response {
+    let Some(rest) = uri.path().strip_prefix(base.as_str()) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let raw_path = rest.trim_start_matches('/');
     if !raw_path.is_empty() && !raw_path.starts_with("api/") {
         if let Some(file) = WebAssets::get(raw_path) {
             let mime = mime_guess::from_path(raw_path).first_or_octet_stream();

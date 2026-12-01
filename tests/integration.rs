@@ -6,7 +6,7 @@ use nmem_view::auth::{
 };
 use nmem_view::demo::seed_demo_db;
 use nmem_view::edge_db::{unix_ms_now, ChangeEvent, EdgeDb};
-use nmem_view::server::{build_router, AppState};
+use nmem_view::server::{build_router, normalize_base_path, AppState};
 use nmem_view::state_db::StateDb;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -19,6 +19,14 @@ use tower::ServiceExt;
 fn setup_test_app(
     auth_secret: Option<String>,
     readonly: bool,
+) -> (tempfile::TempDir, axum::Router, EdgeDb, std::path::PathBuf) {
+    setup_test_app_with_base(auth_secret, readonly, "")
+}
+
+fn setup_test_app_with_base(
+    auth_secret: Option<String>,
+    readonly: bool,
+    base_path: &str,
 ) -> (tempfile::TempDir, axum::Router, EdgeDb, std::path::PathBuf) {
     let dir = tempdir().unwrap();
     let edge_path = dir.path().join("store.sqlite3");
@@ -39,7 +47,7 @@ fn setup_test_app(
         events_tx,
         failed_logins: Arc::new(Mutex::new(VecDeque::new())),
     };
-    let router = build_router(app_state);
+    let router = build_router(app_state, base_path);
     (dir, router, edge_db, edge_path)
 }
 
@@ -256,4 +264,68 @@ async fn totp_auth_replay_guard_and_ttl_share_flow() {
         .await
         .unwrap();
     assert_eq!(pub_resp2.status(), StatusCode::GONE);
+}
+
+#[test]
+fn normalizes_configured_base_paths() {
+    assert_eq!(normalize_base_path(""), "");
+    assert_eq!(normalize_base_path("   "), "");
+    assert_eq!(normalize_base_path("/"), "");
+    assert_eq!(normalize_base_path("nmem-view"), "/nmem-view");
+    assert_eq!(normalize_base_path("/nmem-view/"), "/nmem-view");
+    assert_eq!(normalize_base_path("/a/b/"), "/a/b");
+}
+
+#[tokio::test]
+async fn sub_path_deployment_routes_under_prefix_only() {
+    let (_dir, app, _edge_db, _edge_path) = setup_test_app_with_base(None, false, "/nmem-view");
+
+    let prefixed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/nmem-view/api/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prefixed.status(), StatusCode::OK);
+    assert_eq!(
+        prefixed
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/json")
+    );
+
+    let prefixed_spa = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/nmem-view/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prefixed_spa.status(), StatusCode::OK);
+    assert_eq!(
+        prefixed_spa
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+
+    let unprefixed = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unprefixed.status(), StatusCode::NOT_FOUND);
 }

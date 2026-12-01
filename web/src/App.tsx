@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api';
+import { stripBase, withBase } from './base';
 import type {
   AuthStatus,
   ChangeEvent,
@@ -54,7 +55,7 @@ function tagHue(label: string): number {
 
 export const App: React.FC = () => {
   // Check if visiting a public TTL share route (/s/:token)
-  const shareMatch = window.location.pathname.match(/^\/s\/([a-zA-Z0-9_-]+)$/);
+  const shareMatch = stripBase(window.location.pathname).match(/^\/s\/([a-zA-Z0-9_-]+)$/);
   if (shareMatch) {
     return <SharedMemoryPage token={shareMatch[1]} />;
   }
@@ -88,7 +89,7 @@ const AuthenticatedApp: React.FC = () => {
   const [listLoading, setListLoading] = useState(false);
 
   const [selectedId, setSelectedId] = useState<string | null>(() => {
-    const m = window.location.pathname.match(/^\/m\/([^/]+)$/);
+    const m = stripBase(window.location.pathname).match(/^\/m\/([^/]+)$/);
     return m ? decodeURIComponent(m[1]) : null;
   });
   const [detail, setDetail] = useState<MemoryDetail | null>(null);
@@ -181,7 +182,7 @@ const AuthenticatedApp: React.FC = () => {
   useEffect(() => {
     if (selectedId && auth?.authenticated) {
       void loadDetailAndGraph(selectedId, graphDepth);
-      const targetPath = `/m/${encodeURIComponent(selectedId)}`;
+      const targetPath = withBase(`/m/${encodeURIComponent(selectedId)}`);
       if (window.location.pathname !== targetPath) {
         window.history.replaceState(null, '', targetPath);
       }
@@ -191,7 +192,7 @@ const AuthenticatedApp: React.FC = () => {
   // Subscribe to SSE live updates pushed by SQLite triggers / WAL watcher
   useEffect(() => {
     if (!auth?.authenticated) return;
-    const es = new EventSource('/api/events');
+    const es = new EventSource(withBase('/api/events'));
     es.onopen = () => setSseConnected(true);
     es.onerror = () => setSseConnected(false);
     es.addEventListener('change', (ev) => {

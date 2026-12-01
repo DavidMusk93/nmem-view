@@ -57,6 +57,11 @@ pub struct ServeConfig {
     #[arg(long, env = "NMEM_VIEW_LISTEN", default_value = "127.0.0.1:8787")]
     pub listen: String,
 
+    /// URL path prefix for sub-path deployments behind a reverse proxy (e.g. /nmem-view).
+    /// Build the SPA with the same NMEM_VIEW_BASE_PATH value.
+    #[arg(long, env = "NMEM_VIEW_BASE_PATH", default_value = "")]
+    pub base_path: String,
+
     /// Open nmem-edge DB strictly read-only (disables SQLite trigger installation; uses generation polling)
     #[arg(long, env = "NMEM_VIEW_DB_READONLY", default_value_t = false)]
     pub db_readonly: bool,
