@@ -1,0 +1,572 @@
+use crate::auth::verify_totp;
+use crate::edge_db::{unix_ms_now, ChangeEvent, EdgeDb, MemoryListQuery};
+use crate::state_db::{ShareConsumeOutcome, ShareLinkRecord, StateDb};
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures_util::stream::Stream;
+use rust_embed::Embed;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+use tower_http::compression::CompressionLayer;
+use tower_http::trace::TraceLayer;
+
+const SESSION_COOKIE_NAME: &str = "nmem_view_session";
+const MAX_LOGIN_ATTEMPTS_PER_WINDOW: usize = 8;
+const LOGIN_WINDOW: Duration = Duration::from_secs(300);
+
+#[derive(Embed)]
+#[folder = "web/dist"]
+struct WebAssets;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub edge_db: EdgeDb,
+    pub state_db: StateDb,
+    pub totp_secret: Option<String>,
+    pub session_ttl_hours: u64,
+    pub secure_cookie: bool,
+    pub public_url: Option<String>,
+    pub events_tx: broadcast::Sender<ChangeEvent>,
+    pub failed_logins: Arc<Mutex<VecDeque<Instant>>>,
+}
+
+impl AppState {
+    pub fn auth_enabled(&self) -> bool {
+        self.totp_secret.is_some()
+    }
+
+    fn extract_session_token(&self, headers: &HeaderMap) -> Option<String> {
+        let cookie_header = headers.get(header::COOKIE)?.to_str().ok()?;
+        for part in cookie_header.split(';') {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
+                let v = val.trim();
+                if !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn is_authenticated(&self, headers: &HeaderMap) -> bool {
+        if !self.auth_enabled() {
+            return true;
+        }
+        let Some(token) = self.extract_session_token(headers) else {
+            return false;
+        };
+        self.state_db.validate_session(&token).unwrap_or(false)
+    }
+
+    fn check_login_rate_limit(&self) -> bool {
+        let mut guard = self.failed_logins.lock().unwrap_or_else(|e| e.into_inner());
+        let cutoff = Instant::now() - LOGIN_WINDOW;
+        while guard.front().is_some_and(|t| *t < cutoff) {
+            guard.pop_front();
+        }
+        guard.len() < MAX_LOGIN_ATTEMPTS_PER_WINDOW
+    }
+
+    fn record_failed_login(&self) {
+        let mut guard = self.failed_logins.lock().unwrap_or_else(|e| e.into_inner());
+        guard.push_back(Instant::now());
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/auth/status", get(auth_status))
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
+        .route("/api/shares/public/:token", get(get_public_share))
+        .route("/api/spaces", get(list_spaces))
+        .route("/api/tags", get(list_tags))
+        .route("/api/memories", get(list_memories))
+        .route("/api/memories/:id", get(get_memory))
+        .route("/api/memories/:id/graph", get(get_memory_graph))
+        .route(
+            "/api/memories/:id/shares",
+            get(list_memory_shares).post(create_memory_share),
+        )
+        .route("/api/shares/:token", delete(revoke_share))
+        .route("/api/events", get(sse_events))
+        .fallback(serve_spa)
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+fn require_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    if state.is_authenticated(headers) {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorBody {
+                error: "authentication required".to_string(),
+            }),
+        ))
+    }
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: String,
+}
+
+fn api_err(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<ErrorBody>) {
+    (status, Json(ErrorBody { error: msg.into() }))
+}
+
+async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    let (seq, store_gen) = state.edge_db.current_watermark().unwrap_or((0, 0));
+    Json(serde_json::json!({
+        "status": "ok",
+        "triggers_installed": state.edge_db.triggers_installed(),
+        "event_seq": seq,
+        "store_generation": store_gen,
+        "auth_enabled": state.auth_enabled(),
+    }))
+}
+
+async fn auth_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let authenticated = state.is_authenticated(&headers);
+    Json(serde_json::json!({
+        "auth_enabled": state.auth_enabled(),
+        "authenticated": authenticated,
+        "triggers_installed": state.edge_db.triggers_installed(),
+        "public_url": state.public_url,
+    }))
+}
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    code: String,
+}
+
+async fn auth_login(
+    State(state): State<AppState>,
+    Json(body): Json<LoginRequest>,
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    let Some(secret) = state.totp_secret.clone() else {
+        return Ok(
+            Json(serde_json::json!({ "authenticated": true, "auth_enabled": false }))
+                .into_response(),
+        );
+    };
+    if !state.check_login_rate_limit() {
+        return Err(api_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed OTP attempts; please wait a few minutes",
+        ));
+    }
+    let now_secs = (unix_ms_now() / 1000) as u64;
+    let matched_step = verify_totp(&secret, &body.code, now_secs)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let Some(step) = matched_step else {
+        state.record_failed_login();
+        return Err(api_err(StatusCode::UNAUTHORIZED, "invalid OTP code"));
+    };
+
+    let fresh = state
+        .state_db
+        .consume_totp_step(step)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !fresh {
+        return Err(api_err(
+            StatusCode::UNAUTHORIZED,
+            "OTP code already used; wait for the next 30-second code",
+        ));
+    }
+
+    let token = state
+        .state_db
+        .create_session(state.session_ttl_hours)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let max_age = state.session_ttl_hours * 3600;
+    let secure_attr = if state.secure_cookie { "; Secure" } else { "" };
+    let cookie = format!(
+        "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure_attr}"
+    );
+
+    let mut resp = Json(serde_json::json!({ "authenticated": true })).into_response();
+    resp.headers_mut()
+        .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    Ok(resp)
+}
+
+async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(token) = state.extract_session_token(&headers) {
+        let _ = state.state_db.delete_session(&token);
+    }
+    let secure_attr = if state.secure_cookie { "; Secure" } else { "" };
+    let clear_cookie =
+        format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure_attr}");
+    let mut resp = Json(serde_json::json!({ "authenticated": false })).into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&clear_cookie).unwrap(),
+    );
+    resp
+}
+
+async fn list_spaces(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    let db = state.edge_db.clone();
+    let spaces = tokio::task::spawn_blocking(move || db.list_spaces())
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(spaces))
+}
+
+#[derive(Deserialize)]
+struct TagQuery {
+    space_id: Option<String>,
+}
+
+async fn list_tags(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TagQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    let db = state.edge_db.clone();
+    let tags = tokio::task::spawn_blocking(move || db.list_tags(q.space_id.as_deref()))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(tags))
+}
+
+#[derive(Deserialize)]
+struct MemoriesQueryParams {
+    space_id: Option<String>,
+    q: Option<String>,
+    tags: Option<String>,
+    unit_type: Option<String>,
+    status: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+async fn list_memories(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<MemoriesQueryParams>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    let tags = params
+        .tags
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let query = MemoryListQuery {
+        space_id: params.space_id,
+        q: params.q,
+        tags,
+        unit_type: params.unit_type,
+        evolution_status: params.status,
+        limit: params.limit.unwrap_or(50),
+        offset: params.offset.unwrap_or(0),
+    };
+    let db = state.edge_db.clone();
+    let result = tokio::task::spawn_blocking(move || db.list_memories(&query))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(result))
+}
+
+async fn get_memory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    let db = state.edge_db.clone();
+    let detail = tokio::task::spawn_blocking(move || db.get_memory(&id))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match detail {
+        Some(d) => Ok(Json(d)),
+        None => Err(api_err(StatusCode::NOT_FOUND, "memory not found")),
+    }
+}
+
+#[derive(Deserialize)]
+struct GraphQuery {
+    depth: Option<usize>,
+}
+
+async fn get_memory_graph(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<GraphQuery>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    let depth = q.depth.unwrap_or(2);
+    let db = state.edge_db.clone();
+    let graph = tokio::task::spawn_blocking(move || db.get_memory_graph(&id, depth))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    match graph {
+        Some(g) => Ok(Json(g)),
+        None => Err(api_err(StatusCode::NOT_FOUND, "memory not found")),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateShareRequest {
+    ttl_seconds: u64,
+    label: Option<String>,
+    max_views: Option<i64>,
+    include_graph: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct ShareLinkResponse {
+    #[serde(flatten)]
+    record: ShareLinkRecord,
+    url: String,
+    active: bool,
+}
+
+fn format_share_response(record: ShareLinkRecord, public_url: Option<&str>) -> ShareLinkResponse {
+    let now = unix_ms_now();
+    let active = !record.revoked
+        && record.expires_at_unix_ms > now
+        && record.max_views.is_none_or(|m| record.view_count < m);
+    let url = match public_url {
+        Some(base) => format!("{}/s/{}", base.trim_end_matches('/'), record.token),
+        None => format!("/s/{}", record.token),
+    };
+    ShareLinkResponse {
+        record,
+        url,
+        active,
+    }
+}
+
+async fn create_memory_share(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<CreateShareRequest>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    let db = state.edge_db.clone();
+    let mem = tokio::task::spawn_blocking(move || db.get_memory(&id))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let Some(mem) = mem else {
+        return Err(api_err(StatusCode::NOT_FOUND, "memory not found"));
+    };
+
+    let state_db = state.state_db.clone();
+    let edge_id = mem.summary.edge_id.clone();
+    let include_graph = body.include_graph.unwrap_or(true);
+    let rec = tokio::task::spawn_blocking(move || {
+        state_db.create_share(
+            &edge_id,
+            body.ttl_seconds,
+            body.label,
+            body.max_views,
+            include_graph,
+        )
+    })
+    .await
+    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(format_share_response(rec, state.public_url.as_deref())),
+    ))
+}
+
+async fn list_memory_shares(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    let db = state.edge_db.clone();
+    let mem = tokio::task::spawn_blocking(move || db.get_memory(&id))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let Some(mem) = mem else {
+        return Err(api_err(StatusCode::NOT_FOUND, "memory not found"));
+    };
+
+    let state_db = state.state_db.clone();
+    let edge_id = mem.summary.edge_id.clone();
+    let list = tokio::task::spawn_blocking(move || state_db.list_shares_for_memory(&edge_id))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let resp: Vec<ShareLinkResponse> = list
+        .into_iter()
+        .map(|r| format_share_response(r, state.public_url.as_deref()))
+        .collect();
+    Ok(Json(resp))
+}
+
+async fn revoke_share(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(token): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    let state_db = state.state_db.clone();
+    let revoked = tokio::task::spawn_blocking(move || state_db.revoke_share(&token))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if revoked {
+        Ok(Json(serde_json::json!({ "revoked": true })))
+    } else {
+        Err(api_err(StatusCode::NOT_FOUND, "share link not found"))
+    }
+}
+
+async fn get_public_share(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let state_db = state.state_db.clone();
+    let outcome = tokio::task::spawn_blocking(move || state_db.consume_share(&token))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let record = match outcome {
+        ShareConsumeOutcome::Valid(r) => r,
+        ShareConsumeOutcome::NotFound => {
+            return Err(api_err(StatusCode::NOT_FOUND, "share link not found"));
+        }
+        ShareConsumeOutcome::Revoked => {
+            return Err(api_err(StatusCode::GONE, "share link has been revoked"));
+        }
+        ShareConsumeOutcome::Expired => {
+            return Err(api_err(StatusCode::GONE, "share link has expired"));
+        }
+        ShareConsumeOutcome::ViewLimitReached => {
+            return Err(api_err(StatusCode::GONE, "share link view limit reached"));
+        }
+    };
+
+    let db = state.edge_db.clone();
+    let edge_id = record.edge_id.clone();
+    let include_graph = record.include_graph;
+    let (memory, graph) = tokio::task::spawn_blocking(move || {
+        let m = db.get_memory(&edge_id)?;
+        let g = if include_graph {
+            db.get_memory_graph(&edge_id, 2)?
+        } else {
+            None
+        };
+        Ok::<_, anyhow::Error>((m, g))
+    })
+    .await
+    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let Some(memory) = memory else {
+        return Err(api_err(
+            StatusCode::NOT_FOUND,
+            "shared memory no longer exists",
+        ));
+    };
+
+    let remaining_seconds = ((record.expires_at_unix_ms - unix_ms_now()).max(0)) / 1000;
+    Ok(Json(serde_json::json!({
+        "memory": memory,
+        "graph": graph,
+        "share": {
+            "label": record.label,
+            "created_at_unix_ms": record.created_at_unix_ms,
+            "expires_at_unix_ms": record.expires_at_unix_ms,
+            "remaining_seconds": remaining_seconds,
+            "view_count": record.view_count,
+            "max_views": record.max_views,
+            "include_graph": record.include_graph,
+        }
+    })))
+}
+
+async fn sse_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    let rx = state.events_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+        Ok(ev) => {
+            let payload = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+            Some(Ok(Event::default().event("change").data(payload)))
+        }
+        Err(_) => None,
+    });
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("ping"),
+    ))
+}
+
+async fn serve_spa(uri: Uri) -> Response {
+    let raw_path = uri.path().trim_start_matches('/');
+    if !raw_path.is_empty() && !raw_path.starts_with("api/") {
+        if let Some(file) = WebAssets::get(raw_path) {
+            let mime = mime_guess::from_path(raw_path).first_or_octet_stream();
+            return (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, mime.as_ref())],
+                file.data,
+            )
+                .into_response();
+        }
+    }
+    match WebAssets::get("index.html") {
+        Some(index) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            index.data,
+        )
+            .into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "frontend bundle not built; run `npm run build` in web/",
+        )
+            .into_response(),
+    }
+}

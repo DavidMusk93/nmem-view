@@ -1,0 +1,97 @@
+import type {
+  AuthStatus,
+  MemoryDetail,
+  MemoryGraphResponse,
+  MemoryListResponse,
+  PublicSharePayload,
+  ShareLinkItem,
+  SpaceSummary,
+  TagCount,
+} from './types';
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.error) msg = body.error;
+    } catch {
+      // ignore non-json error body
+    }
+    const err = new Error(msg) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  authStatus: () => requestJson<AuthStatus>('/api/auth/status'),
+  login: (code: string) =>
+    requestJson<{ authenticated: boolean }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+  logout: () =>
+    requestJson<{ authenticated: boolean }>('/api/auth/logout', {
+      method: 'POST',
+    }),
+  spaces: () => requestJson<SpaceSummary[]>('/api/spaces'),
+  tags: (spaceId?: string) => {
+    const params = new URLSearchParams();
+    if (spaceId) params.set('space_id', spaceId);
+    const qs = params.toString();
+    return requestJson<TagCount[]>(`/api/tags${qs ? `?${qs}` : ''}`);
+  },
+  memories: (opts: {
+    spaceId?: string;
+    q?: string;
+    tags?: string[];
+    unitType?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const params = new URLSearchParams();
+    if (opts.spaceId) params.set('space_id', opts.spaceId);
+    if (opts.q) params.set('q', opts.q);
+    if (opts.tags && opts.tags.length > 0) params.set('tags', opts.tags.join(','));
+    if (opts.unitType) params.set('unit_type', opts.unitType);
+    if (opts.status && opts.status !== 'all') params.set('status', opts.status);
+    if (opts.limit) params.set('limit', String(opts.limit));
+    if (opts.offset) params.set('offset', String(opts.offset));
+    return requestJson<MemoryListResponse>(`/api/memories?${params.toString()}`);
+  },
+  memoryDetail: (id: string) => requestJson<MemoryDetail>(`/api/memories/${encodeURIComponent(id)}`),
+  memoryGraph: (id: string, depth = 2) =>
+    requestJson<MemoryGraphResponse>(`/api/memories/${encodeURIComponent(id)}/graph?depth=${depth}`),
+  listShares: (id: string) =>
+    requestJson<ShareLinkItem[]>(`/api/memories/${encodeURIComponent(id)}/shares`),
+  createShare: (
+    id: string,
+    payload: {
+      ttl_seconds: number;
+      label?: string;
+      max_views?: number | null;
+      include_graph?: boolean;
+    },
+  ) =>
+    requestJson<ShareLinkItem>(`/api/memories/${encodeURIComponent(id)}/shares`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  revokeShare: (token: string) =>
+    requestJson<{ revoked: boolean }>(`/api/shares/${encodeURIComponent(token)}`, {
+      method: 'DELETE',
+    }),
+  publicShare: (token: string) =>
+    requestJson<PublicSharePayload>(`/api/shares/public/${encodeURIComponent(token)}`),
+};

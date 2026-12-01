@@ -1,0 +1,140 @@
+import React, { useEffect, useState } from 'react';
+import { Clock, Eye, GitBranch, Lock, ShieldAlert, Tag } from 'lucide-react';
+import { api } from '../api';
+import type { PublicSharePayload } from '../types';
+import { RichMarkdown } from './RichMarkdown';
+import { MemoryGraph } from './MemoryGraph';
+
+function formatCountdown(seconds: number): string {
+  if (seconds <= 0) return '已过期';
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  if (d > 0) return `${d}天 ${h}小时`;
+  if (h > 0) return `${h}小时 ${m}分`;
+  return `${m}分 ${s}秒`;
+}
+
+export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
+  const [payload, setPayload] = useState<PublicSharePayload | null>(null);
+  const [remaining, setRemaining] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    api
+      .publicShare(token)
+      .then((res) => {
+        if (!active) return;
+        setPayload(res);
+        setRemaining(res.share.remaining_seconds);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : '无法加载分享内容');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (!payload) return;
+    const timer = setInterval(() => {
+      setRemaining((r) => Math.max(0, r - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [payload]);
+
+  if (loading) {
+    return <div className="shared-state">正在加载只读分享记忆...</div>;
+  }
+
+  if (error || !payload) {
+    return (
+      <div className="shared-state error">
+        <ShieldAlert size={36} />
+        <h2>分享链接不可用</h2>
+        <p>{error || '链接可能已过期、达到最大访问次数或已被撤销。'}</p>
+      </div>
+    );
+  }
+
+  const { memory, graph, share } = payload;
+
+  return (
+    <div className="shared-page">
+      <header className="shared-banner">
+        <div className="shared-banner-left">
+          <span className="brand-pill">nmem-view · 只读分享</span>
+          {share.label && <span className="shared-label">{share.label}</span>}
+        </div>
+        <div className="shared-banner-right">
+          <span className="share-stat">
+            <Clock size={13} />
+            TTL 剩余：{formatCountdown(remaining)}
+          </span>
+          <span className="share-stat">
+            <Eye size={13} />
+            浏览 {share.view_count}
+            {share.max_views ? ` / ${share.max_views}` : ''}
+          </span>
+          <span className="share-stat">
+            <Lock size={13} />
+            不可变快照
+          </span>
+        </div>
+      </header>
+
+      <main className="shared-main">
+        <div className="detail-hero">
+          <div className="detail-badges">
+            <span className={`evo-pill status-${memory.summary.evolution.status}`}>
+              {memory.summary.evolution.status.toUpperCase()}
+            </span>
+            <span className="unit-pill">{memory.summary.unit_type}</span>
+            <span className="schema-pill">schema: {memory.summary.structure.schema_tier}</span>
+            {memory.summary.structure.profiles.map((p) => (
+              <span key={p} className="profile-pill">
+                {p}
+              </span>
+            ))}
+          </div>
+          <h1>{memory.summary.title}</h1>
+          <div className="detail-meta-row">
+            <code>{memory.summary.public_id}</code>
+            <span>digest: {memory.canonical_digest.slice(0, 12)}</span>
+          </div>
+          {memory.summary.labels.length > 0 && (
+            <div className="tag-row">
+              {memory.summary.labels.map((tag) => (
+                <span key={tag} className="tag-chip">
+                  <Tag size={11} />
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {graph && graph.nodes.length > 1 && (
+          <section className="shared-graph-section">
+            <div className="section-caption">
+              <GitBranch size={15} />
+              <span>单记忆关系图（只读预览）</span>
+            </div>
+            <MemoryGraph graph={graph} compact />
+          </section>
+        )}
+
+        <RichMarkdown content={memory.content} />
+      </main>
+    </div>
+  );
+};

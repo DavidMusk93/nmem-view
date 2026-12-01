@@ -1,0 +1,629 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertCircle,
+  ArrowRight,
+  BookOpen,
+  Clock,
+  GitBranch,
+  Layers,
+  LogOut,
+  Moon,
+  Network,
+  RefreshCw,
+  Search,
+  Share2,
+  Sparkles,
+  Sun,
+  Tag,
+  X,
+} from 'lucide-react';
+import { api } from './api';
+import type {
+  AuthStatus,
+  ChangeEvent,
+  MemoryDetail,
+  MemoryGraphResponse,
+  MemorySummary,
+  SpaceSummary,
+  TagCount,
+} from './types';
+import { LoginView } from './components/LoginView';
+import { SharedMemoryPage } from './components/SharedMemoryPage';
+import { RichMarkdown } from './components/RichMarkdown';
+import { MemoryGraph } from './components/MemoryGraph';
+import { ShareModal } from './components/ShareModal';
+
+function formatRelativeTime(ms: number | null): string {
+  if (!ms) return '—';
+  const diffSec = Math.floor((Date.now() - ms) / 1000);
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 30 * 86400) return `${Math.floor(diffSec / 86400)} 天前`;
+  return new Date(ms).toLocaleDateString('zh-CN');
+}
+
+function tagHue(label: string): number {
+  let h = 0;
+  for (let i = 0; i < label.length; i++) {
+    h = (h * 31 + label.charCodeAt(i)) % 360;
+  }
+  return h;
+}
+
+export const App: React.FC = () => {
+  // Check if visiting a public TTL share route (/s/:token)
+  const shareMatch = window.location.pathname.match(/^\/s\/([a-zA-Z0-9_-]+)$/);
+  if (shareMatch) {
+    return <SharedMemoryPage token={shareMatch[1]} />;
+  }
+
+  return <AuthenticatedApp />;
+};
+
+const AuthenticatedApp: React.FC = () => {
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem('nmem_view_theme');
+    return saved === 'light' ? 'light' : 'dark';
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('nmem_view_theme', theme);
+  }, [theme]);
+
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
+  const [selectedSpace, setSelectedSpace] = useState<string>('');
+  const [tags, setTags] = useState<TagCount[]>([]);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [searchText, setSearchText] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'superseded' | 'disputed'>('all');
+  const [unitTypeFilter, setUnitTypeFilter] = useState<string>('');
+
+  const [memories, setMemories] = useState<MemorySummary[]>([]);
+  const [totalMemories, setTotalMemories] = useState(0);
+  const [storeGen, setStoreGen] = useState(0);
+  const [listLoading, setListLoading] = useState(false);
+
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const m = window.location.pathname.match(/^\/m\/([^/]+)$/);
+    return m ? decodeURIComponent(m[1]) : null;
+  });
+  const [detail, setDetail] = useState<MemoryDetail | null>(null);
+  const [graph, setGraph] = useState<MemoryGraphResponse | null>(null);
+  const [graphDepth, setGraphDepth] = useState(2);
+  const [showGraph, setShowGraph] = useState(true);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+
+  const [sseConnected, setSseConnected] = useState(false);
+  const [liveToast, setLiveToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const checkAuth = useCallback(async () => {
+    try {
+      const status = await api.authStatus();
+      setAuth(status);
+    } catch {
+      setAuth({
+        auth_enabled: false,
+        authenticated: false,
+        triggers_installed: false,
+        public_url: null,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkAuth();
+  }, [checkAuth]);
+
+  const loadListAndTags = useCallback(async () => {
+    if (!auth?.authenticated) return;
+    setListLoading(true);
+    try {
+      const [sp, tg, memRes] = await Promise.all([
+        api.spaces(),
+        api.tags(selectedSpace || undefined),
+        api.memories({
+          spaceId: selectedSpace || undefined,
+          q: searchText.trim() || undefined,
+          tags: selectedTags,
+          unitType: unitTypeFilter || undefined,
+          status: statusFilter,
+          limit: 100,
+        }),
+      ]);
+      setSpaces(sp);
+      setTags(tg);
+      setMemories(memRes.items);
+      setTotalMemories(memRes.total);
+      setStoreGen(memRes.store_generation);
+      if (!selectedId && memRes.items.length > 0) {
+        setSelectedId(memRes.items[0].edge_id);
+      }
+    } catch (err) {
+      if ((err as { status?: number })?.status === 401) {
+        setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
+      }
+    } finally {
+      setListLoading(false);
+    }
+  }, [auth?.authenticated, selectedSpace, searchText, selectedTags, unitTypeFilter, statusFilter, selectedId]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void loadListAndTags();
+    }, 120);
+    return () => clearTimeout(t);
+  }, [loadListAndTags]);
+
+  const loadDetailAndGraph = useCallback(
+    async (id: string, depth: number) => {
+      if (!auth?.authenticated) return;
+      setDetailLoading(true);
+      try {
+        const [d, g] = await Promise.all([api.memoryDetail(id), api.memoryGraph(id, depth)]);
+        setDetail(d);
+        setGraph(g);
+      } catch {
+        setDetail(null);
+        setGraph(null);
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [auth?.authenticated],
+  );
+
+  useEffect(() => {
+    if (selectedId && auth?.authenticated) {
+      void loadDetailAndGraph(selectedId, graphDepth);
+      const targetPath = `/m/${encodeURIComponent(selectedId)}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState(null, '', targetPath);
+      }
+    }
+  }, [selectedId, graphDepth, auth?.authenticated, loadDetailAndGraph]);
+
+  // Subscribe to SSE live updates pushed by SQLite triggers / WAL watcher
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const es = new EventSource('/api/events');
+    es.onopen = () => setSseConnected(true);
+    es.onerror = () => setSseConnected(false);
+    es.addEventListener('change', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as ChangeEvent;
+        setLiveToast(`检测到数据库变更：${data.table_name} (${data.op}) · gen ${data.store_generation}`);
+        if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = window.setTimeout(() => setLiveToast(null), 4000);
+        void loadListAndTags();
+        if (selectedId) {
+          void loadDetailAndGraph(selectedId, graphDepth);
+        }
+      } catch {
+        // ignore parse error
+      }
+    });
+    return () => {
+      es.close();
+      setSseConnected(false);
+    };
+  }, [auth?.authenticated, loadListAndTags, loadDetailAndGraph, selectedId, graphDepth]);
+
+  const toggleTag = (label: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(label) ? prev.filter((t) => t !== label) : [...prev, label],
+    );
+  };
+
+  const handleLogout = async () => {
+    await api.logout();
+    setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
+  };
+
+  const unitTypes = useMemo(() => {
+    const set = new Set<string>(['decision', 'learning', 'procedure', 'fact', 'event', 'preference']);
+    memories.forEach((m) => set.add(m.unit_type));
+    return Array.from(set);
+  }, [memories]);
+
+  if (!auth) {
+    return <div className="shared-state">正在连接 nmem-view...</div>;
+  }
+
+  if (auth.auth_enabled && !auth.authenticated) {
+    return <LoginView onSuccess={() => void checkAuth()} />;
+  }
+
+  return (
+    <div className="app-shell">
+      {liveToast && (
+        <div className="live-toast">
+          <Activity size={14} />
+          <span>{liveToast}</span>
+        </div>
+      )}
+
+      <aside className="sidebar">
+        <div className="sidebar-top">
+          <div className="brand-row">
+            <div className="brand-title">
+              <Sparkles size={18} className="brand-icon" />
+              <span>nmem-view</span>
+            </div>
+            <div className="brand-actions">
+              <span
+                className={`live-pill ${sseConnected ? 'online' : 'offline'}`}
+                title={
+                  auth.triggers_installed
+                    ? 'SQLite 触发器 + SSE 实时推送'
+                    : '只读代际轮询 + SSE 推送'
+                }
+              >
+                <i className="live-dot" />
+                {sseConnected ? (auth.triggers_installed ? 'Trigger Live' : 'Live') : 'Reconnecting'}
+              </span>
+              <button
+                type="button"
+                className="icon-btn-mini"
+                title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              >
+                {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              </button>
+              {auth.auth_enabled && (
+                <button type="button" className="icon-btn-mini" title="退出登录" onClick={handleLogout}>
+                  <LogOut size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="search-box">
+            <Search size={14} />
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="搜索记忆标题、正文、ID..."
+            />
+            {searchText && (
+              <button type="button" className="clear-btn" onClick={() => setSearchText('')}>
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          <div className="filter-row">
+            <select
+              value={selectedSpace}
+              onChange={(e) => setSelectedSpace(e.target.value)}
+              className="filter-select"
+              title="按 Space 筛选"
+            >
+              <option value="">全部 Space ({totalMemories})</option>
+              {spaces.map((s) => (
+                <option key={s.space_id} value={s.space_id}>
+                  {s.space_id} ({s.memory_count})
+                </option>
+              ))}
+            </select>
+            <select
+              value={unitTypeFilter}
+              onChange={(e) => setUnitTypeFilter(e.target.value)}
+              className="filter-select"
+              title="按记忆类型筛选"
+            >
+              <option value="">全部类型</option>
+              {unitTypes.map((ut) => (
+                <option key={ut} value={ut}>
+                  {ut}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="status-tabs">
+            {(
+              [
+                ['all', '全部'],
+                ['active', '现行 Active'],
+                ['superseded', '已演进'],
+                ['disputed', '有争议'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                className={statusFilter === val ? 'active' : ''}
+                onClick={() => setStatusFilter(val)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {tags.length > 0 && (
+            <div className="tag-cloud">
+              <div className="tag-cloud-header">
+                <span>
+                  <Tag size={12} /> 标签 ({tags.length})
+                </span>
+                {selectedTags.length > 0 && (
+                  <button
+                    type="button"
+                    className="link-reset"
+                    onClick={() => setSelectedTags([])}
+                  >
+                    清除筛选
+                  </button>
+                )}
+              </div>
+              <div className="tag-cloud-list">
+                {tags.slice(0, 28).map((t) => {
+                  const active = selectedTags.includes(t.label);
+                  const hue = tagHue(t.label);
+                  return (
+                    <button
+                      key={t.label}
+                      type="button"
+                      className={`tag-pill ${active ? 'active' : ''}`}
+                      style={{ '--tag-hue': hue } as React.CSSProperties}
+                      onClick={() => toggleTag(t.label)}
+                    >
+                      <span>{t.label}</span>
+                      <span className="tag-count">{t.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="memory-list-header">
+          <span>
+            记忆列表 · {memories.length} / {totalMemories}
+          </span>
+          <button
+            type="button"
+            className="icon-btn-mini"
+            title="刷新"
+            onClick={() => void loadListAndTags()}
+          >
+            <RefreshCw size={12} className={listLoading ? 'spin' : ''} />
+          </button>
+        </div>
+
+        <div className="memory-list">
+          {memories.length === 0 ? (
+            <div className="empty-list">没有匹配的记忆</div>
+          ) : (
+            memories.map((mem) => {
+              const isSelected = mem.edge_id === selectedId;
+              return (
+                <button
+                  key={mem.edge_id}
+                  type="button"
+                  className={`memory-card ${isSelected ? 'selected' : ''} status-${mem.evolution.status}`}
+                  onClick={() => setSelectedId(mem.edge_id)}
+                >
+                  <div className="memory-card-top">
+                    <span className={`evo-dot status-${mem.evolution.status}`} />
+                    <span className="memory-unit">{mem.unit_type}</span>
+                    {mem.structure.has_ascii_diagram && (
+                      <span className="mini-flag cyan" title="包含 ASCII 图表">
+                        <Network size={10} />
+                      </span>
+                    )}
+                    {mem.relation_count > 0 && (
+                      <span className="mini-flag violet" title={`${mem.relation_count} 条记忆关系`}>
+                        <GitBranch size={10} />
+                        {mem.relation_count}
+                      </span>
+                    )}
+                    <span className="memory-time">
+                      {formatRelativeTime(mem.recorded_at_unix_ms ?? mem.created_at_unix_ms)}
+                    </span>
+                  </div>
+                  <div className="memory-card-title">{mem.title}</div>
+                  {mem.excerpt && <p className="memory-card-excerpt">{mem.excerpt}</p>}
+                  {mem.labels.length > 0 && (
+                    <div className="memory-card-tags">
+                      {mem.labels.slice(0, 4).map((l) => (
+                        <span
+                          key={l}
+                          className="card-tag"
+                          style={{ '--tag-hue': tagHue(l) } as React.CSSProperties}
+                        >
+                          {l}
+                        </span>
+                      ))}
+                      {mem.labels.length > 4 && (
+                        <span className="card-tag more">+{mem.labels.length - 4}</span>
+                      )}
+                    </div>
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="sidebar-footer">
+          <span>store_gen #{storeGen}</span>
+          <span>内容不可变 · 只读视图</span>
+        </div>
+      </aside>
+
+      <main className="main-pane">
+        {detailLoading && !detail ? (
+          <div className="empty-main">正在加载记忆...</div>
+        ) : !detail ? (
+          <div className="empty-main">
+            <BookOpen size={36} />
+            <p>从左侧选择一条记忆查看结构化渲染与关系图</p>
+          </div>
+        ) : (
+          <div className="detail-scroll">
+            {/* Immutable evolution banner */}
+            {detail.summary.evolution.superseded_by.length > 0 && (
+              <div className="evolution-banner superseded">
+                <AlertCircle size={16} />
+                <span>
+                  该记忆已被后续演进记忆替代（不可变历史证据）：
+                </span>
+                <div className="evolution-links">
+                  {detail.summary.evolution.superseded_by.map((r) => (
+                    <button
+                      key={r.edge_id}
+                      type="button"
+                      className="evo-jump-btn"
+                      onClick={() => setSelectedId(r.edge_id)}
+                    >
+                      <span>{r.relation_type}</span>
+                      <ArrowRight size={12} />
+                      <strong>{r.title}</strong>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {detail.summary.evolution.evolves_from.length > 0 && (
+              <div className="evolution-banner evolves">
+                <GitBranch size={15} />
+                <span>演进自前序记忆：</span>
+                <div className="evolution-links">
+                  {detail.summary.evolution.evolves_from.map((r) => (
+                    <button
+                      key={r.edge_id}
+                      type="button"
+                      className="evo-jump-btn"
+                      onClick={() => setSelectedId(r.edge_id)}
+                    >
+                      <span>{r.relation_type}</span>
+                      <ArrowRight size={12} />
+                      <strong>{r.title}</strong>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <header className="detail-hero">
+              <div className="detail-hero-top">
+                <div className="detail-badges">
+                  <span className={`evo-pill status-${detail.summary.evolution.status}`}>
+                    {detail.summary.evolution.status.toUpperCase()}
+                  </span>
+                  <span className="unit-pill">{detail.summary.unit_type}</span>
+                  <span className="schema-pill">
+                    <Layers size={11} />
+                    nmem-lint: {detail.summary.structure.schema_tier}
+                  </span>
+                  {detail.summary.structure.profiles.map((p) => (
+                    <span key={p} className="profile-pill">
+                      {p}
+                    </span>
+                  ))}
+                  {detail.summary.structure.has_latex && (
+                    <span className="feature-pill">LaTeX</span>
+                  )}
+                  {detail.summary.structure.has_ascii_diagram && (
+                    <span className="feature-pill">
+                      ASCII Graph ×{detail.summary.structure.ascii_diagram_count}
+                    </span>
+                  )}
+                </div>
+
+                <div className="detail-actions">
+                  <button
+                    type="button"
+                    className={`ghost-btn-sm ${showGraph ? 'active' : ''}`}
+                    onClick={() => setShowGraph((v) => !v)}
+                  >
+                    <GitBranch size={14} />
+                    关系图 ({detail.summary.relation_count})
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-btn-sm"
+                    onClick={() => setShareOpen(true)}
+                  >
+                    <Share2 size={14} />
+                    TTL 分享
+                  </button>
+                </div>
+              </div>
+
+              <h1>{detail.summary.title}</h1>
+
+              <div className="detail-meta-row">
+                <code>{detail.summary.public_id}</code>
+                <span>space: {detail.summary.space_id}</span>
+                <span>
+                  <Clock size={12} />{' '}
+                  {new Date(
+                    detail.summary.recorded_at_unix_ms ?? detail.summary.created_at_unix_ms,
+                  ).toLocaleString('zh-CN')}
+                </span>
+                <span title={detail.canonical_digest}>
+                  sha256: {detail.canonical_digest.slice(0, 12)}
+                </span>
+                <span>gen #{detail.summary.generation}</span>
+              </div>
+
+              {detail.summary.labels.length > 0 && (
+                <div className="tag-row">
+                  {detail.summary.labels.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      className={`tag-chip ${selectedTags.includes(tag) ? 'active' : ''}`}
+                      style={{ '--tag-hue': tagHue(tag) } as React.CSSProperties}
+                      onClick={() => toggleTag(tag)}
+                    >
+                      <Tag size={11} />
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </header>
+
+            {showGraph && graph && (
+              <section className="detail-graph-panel">
+                <MemoryGraph
+                  graph={graph}
+                  depth={graphDepth}
+                  onDepthChange={setGraphDepth}
+                  onSelectMemory={(id) => setSelectedId(id)}
+                />
+              </section>
+            )}
+
+            <section className="detail-markdown-panel">
+              <RichMarkdown
+                content={detail.content}
+                onNavigateMemory={(id) => setSelectedId(id)}
+              />
+            </section>
+          </div>
+        )}
+      </main>
+
+      {shareOpen && detail && (
+        <ShareModal
+          memoryId={detail.summary.edge_id}
+          memoryTitle={detail.summary.title}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
+    </div>
+  );
+};
