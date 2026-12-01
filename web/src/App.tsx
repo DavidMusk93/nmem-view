@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { stripBase, withBase } from './base';
+import { clearVolatileCaches, graphCache, listCache, memoryCache } from './cache';
 import type {
   AuthStatus,
   ChangeEvent,
@@ -34,6 +35,7 @@ import { SharedMemoryPage } from './components/SharedMemoryPage';
 import { RichMarkdown } from './components/RichMarkdown';
 import { MemoryGraph } from './components/MemoryGraph';
 import { ShareModal } from './components/ShareModal';
+import { MemoryHistory } from './components/MemoryHistory';
 
 function formatRelativeTime(ms: number | null): string {
   if (!ms) return '—';
@@ -95,7 +97,7 @@ const AuthenticatedApp: React.FC = () => {
   const [detail, setDetail] = useState<MemoryDetail | null>(null);
   const [graph, setGraph] = useState<MemoryGraphResponse | null>(null);
   const [graphDepth, setGraphDepth] = useState(2);
-  const [showGraph, setShowGraph] = useState(true);
+  const [showGraph, setShowGraph] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
 
@@ -121,30 +123,53 @@ const AuthenticatedApp: React.FC = () => {
     void checkAuth();
   }, [checkAuth]);
 
-  const loadListAndTags = useCallback(async () => {
+  const PAGE_SIZE = 30;
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const listSentinelRef = useRef<HTMLDivElement | null>(null);
+  const filterKey = `${selectedSpace}|${searchText.trim()}|${selectedTags.join(',')}|${unitTypeFilter}|${statusFilter}`;
+
+  const fetchPage = useCallback(
+    async (offset: number) => {
+      const res = await api.memories({
+        spaceId: selectedSpace || undefined,
+        q: searchText.trim() || undefined,
+        tags: selectedTags,
+        unitType: unitTypeFilter || undefined,
+        status: statusFilter,
+        limit: PAGE_SIZE,
+        offset,
+      });
+      listCache.set(`${filterKey}|${offset}`, res);
+      return res;
+    },
+    [selectedSpace, searchText, selectedTags, unitTypeFilter, statusFilter, filterKey],
+  );
+
+  const loadFirstPage = useCallback(async () => {
     if (!auth?.authenticated) return;
     setListLoading(true);
     try {
+      // Paint the cached first page immediately, then revalidate.
+      const cached = listCache.get(`${filterKey}|0`);
+      if (cached) {
+        setMemories(cached.items);
+        setTotalMemories(cached.total);
+        setStoreGen(cached.store_generation);
+        setHasMore(cached.items.length < cached.total);
+      }
       const [sp, tg, memRes] = await Promise.all([
         api.spaces(),
         api.tags(selectedSpace || undefined),
-        api.memories({
-          spaceId: selectedSpace || undefined,
-          q: searchText.trim() || undefined,
-          tags: selectedTags,
-          unitType: unitTypeFilter || undefined,
-          status: statusFilter,
-          limit: 100,
-        }),
+        fetchPage(0),
       ]);
       setSpaces(sp);
       setTags(tg);
       setMemories(memRes.items);
       setTotalMemories(memRes.total);
       setStoreGen(memRes.store_generation);
-      if (!selectedId && memRes.items.length > 0) {
-        setSelectedId(memRes.items[0].edge_id);
-      }
+      setHasMore(memRes.items.length < memRes.total);
+      setSelectedId((prev) => prev ?? memRes.items[0]?.edge_id ?? null);
     } catch (err) {
       if ((err as { status?: number })?.status === 401) {
         setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
@@ -152,26 +177,68 @@ const AuthenticatedApp: React.FC = () => {
     } finally {
       setListLoading(false);
     }
-  }, [auth?.authenticated, selectedSpace, searchText, selectedTags, unitTypeFilter, statusFilter, selectedId]);
+  }, [auth?.authenticated, selectedSpace, fetchPage, filterKey]);
+
+  const loadMore = useCallback(async () => {
+    if (!auth?.authenticated || loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const offset = memories.length;
+      const res = await fetchPage(offset);
+      setMemories((prev) => {
+        const seen = new Set(prev.map((m) => m.edge_id));
+        return [...prev, ...res.items.filter((m) => !seen.has(m.edge_id))];
+      });
+      setTotalMemories(res.total);
+      setHasMore(offset + res.items.length < res.total);
+    } catch {
+      setHasMore(false);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [auth?.authenticated, loadingMore, hasMore, memories.length, fetchPage]);
 
   useEffect(() => {
     const t = setTimeout(() => {
-      void loadListAndTags();
-    }, 120);
+      void loadFirstPage();
+    }, 150);
     return () => clearTimeout(t);
-  }, [loadListAndTags]);
+  }, [loadFirstPage]);
+
+  // Lazy loading: fetch the next page when the list bottom scrolls into view.
+  useEffect(() => {
+    const node = listSentinelRef.current;
+    if (!node) return;
+    const root = node.closest('.memory-list') as HTMLElement | null;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void loadMore();
+      },
+      { root, rootMargin: '240px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [loadMore]);
 
   const loadDetailAndGraph = useCallback(
     async (id: string, depth: number) => {
       if (!auth?.authenticated) return;
-      setDetailLoading(true);
+      const cachedDetail = memoryCache.get(id);
+      const cachedGraph = graphCache.get(`${id}|${depth}`);
+      if (cachedDetail) setDetail(cachedDetail);
+      if (cachedGraph) setGraph(cachedGraph);
+      if (!cachedDetail) setDetailLoading(true);
       try {
         const [d, g] = await Promise.all([api.memoryDetail(id), api.memoryGraph(id, depth)]);
+        memoryCache.set(id, d);
+        graphCache.set(`${id}|${depth}`, g);
         setDetail(d);
         setGraph(g);
       } catch {
-        setDetail(null);
-        setGraph(null);
+        if (!cachedDetail) {
+          setDetail(null);
+          setGraph(null);
+        }
       } finally {
         setDetailLoading(false);
       }
@@ -201,7 +268,8 @@ const AuthenticatedApp: React.FC = () => {
         setLiveToast(`检测到数据库变更：${data.table_name} (${data.op}) · gen ${data.store_generation}`);
         if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
         toastTimerRef.current = window.setTimeout(() => setLiveToast(null), 4000);
-        void loadListAndTags();
+        clearVolatileCaches();
+        void loadFirstPage();
         if (selectedId) {
           void loadDetailAndGraph(selectedId, graphDepth);
         }
@@ -213,7 +281,7 @@ const AuthenticatedApp: React.FC = () => {
       es.close();
       setSseConnected(false);
     };
-  }, [auth?.authenticated, loadListAndTags, loadDetailAndGraph, selectedId, graphDepth]);
+  }, [auth?.authenticated, loadFirstPage, loadDetailAndGraph, selectedId, graphDepth]);
 
   const toggleTag = (label: string) => {
     setSelectedTags((prev) =>
@@ -296,6 +364,9 @@ const AuthenticatedApp: React.FC = () => {
               <button type="button" className="clear-btn" onClick={() => setSearchText('')}>
                 <X size={13} />
               </button>
+            )}
+            {searchText.trim().length >= 3 && (
+              <div className="search-hint">BM25 全文排序 · 命中按相关度排列</div>
             )}
           </div>
 
@@ -394,7 +465,10 @@ const AuthenticatedApp: React.FC = () => {
             type="button"
             className="icon-btn-mini"
             title="刷新"
-            onClick={() => void loadListAndTags()}
+            onClick={() => {
+              clearVolatileCaches();
+              void loadFirstPage();
+            }}
           >
             <RefreshCw size={12} className={listLoading ? 'spin' : ''} />
           </button>
@@ -452,6 +526,14 @@ const AuthenticatedApp: React.FC = () => {
                 </button>
               );
             })
+          )}
+          {memories.length > 0 && hasMore && (
+            <div ref={listSentinelRef} className="list-sentinel">
+              {loadingMore ? '正在加载更多…' : '向下滚动加载更多'}
+            </div>
+          )}
+          {memories.length > 0 && !hasMore && totalMemories > PAGE_SIZE && (
+            <div className="list-sentinel done">已加载全部 {totalMemories} 条</div>
           )}
         </div>
 
@@ -607,6 +689,8 @@ const AuthenticatedApp: React.FC = () => {
                 />
               </section>
             )}
+
+            <MemoryHistory detail={detail} onNavigate={(id) => setSelectedId(id)} />
 
             <section className="detail-markdown-panel">
               <RichMarkdown
