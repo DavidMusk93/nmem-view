@@ -19,6 +19,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     },
     ...init,
   });
+  if (res.headers.get('X-Nmem-View-Cache') === 'hit') {
+    window.dispatchEvent(new CustomEvent('nmem-view:served-from-cache'));
+  }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {

@@ -3856,3 +3856,28 @@ mark {
   border-color: color-mix(in srgb, var(--primary) 45%, transparent);
   background: color-mix(in srgb, var(--primary) 12%, transparent);
 }
+
+/* Offline / cache indicator */
+.net-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.net-pill.offline {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 45%, transparent);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+}
+
+.net-pill.cache {
+  color: var(--sky);
+  border-color: color-mix(in srgb, var(--sky) 45%, transparent);
+  background: color-mix(in srgb, var(--sky) 12%, transparent);
+  animation: nv-fade-in 0.16s ease both;
+}

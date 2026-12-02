@@ -144,6 +144,9 @@ const AuthenticatedApp: React.FC = () => {
   const longPressRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [freshList, setFreshList] = useState(true);
+  const [offline, setOffline] = useState(!navigator.onLine);
+  const [servedFromCache, setServedFromCache] = useState(false);
+  const cacheChipTimer = useRef<number | null>(null);
   const [listMode, setListMode] = useState<'list' | 'timeline'>('list');
   const [activeSection, setActiveSection] = useState('');
   const progressRef = useRef<HTMLDivElement | null>(null);
@@ -171,6 +174,20 @@ const AuthenticatedApp: React.FC = () => {
       const status = await api.authStatus();
       setAuth(status);
     } catch {
+      // Offline: keep reading what the service worker already cached instead of
+      // dropping to a login screen that cannot be satisfied without network.
+      if (!navigator.onLine) {
+        setOffline(true);
+        setAuth((prev) =>
+          prev ?? {
+            auth_enabled: true,
+            authenticated: true,
+            triggers_installed: false,
+            public_url: null,
+          },
+        );
+        return;
+      }
       setAuth({
         auth_enabled: false,
         authenticated: false,
@@ -234,6 +251,16 @@ const AuthenticatedApp: React.FC = () => {
       // entrance animation runs once per load, never on background refresh
       setFreshList(true);
       window.setTimeout(() => setFreshList(false), 420);
+
+      // Warm the bodies of the first few memories: the offline shell can then
+      // open something meaningful instead of an empty reader.
+      const warm = () => {
+        memRes.items.slice(0, 6).forEach((m) => prefetchMemory(m.edge_id, graphDepth));
+      };
+      const idle = (window as unknown as { requestIdleCallback?: (cb: () => void) => void })
+        .requestIdleCallback;
+      if (idle) idle(warm);
+      else window.setTimeout(warm, 600);
     } catch (err) {
       if ((err as { status?: number })?.status === 401) {
         setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
@@ -567,6 +594,25 @@ const AuthenticatedApp: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [memories, selectedId, graphDepth, selectMemory, prefetchMemory]);
 
+  // Connection state + "served from the offline cache" hint.
+  useEffect(() => {
+    const goOnline = () => setOffline(false);
+    const goOffline = () => setOffline(true);
+    const fromCache = () => {
+      setServedFromCache(true);
+      if (cacheChipTimer.current) window.clearTimeout(cacheChipTimer.current);
+      cacheChipTimer.current = window.setTimeout(() => setServedFromCache(false), 2600);
+    };
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    window.addEventListener('nmem-view:served-from-cache', fromCache);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+      window.removeEventListener('nmem-view:served-from-cache', fromCache);
+    };
+  }, []);
+
   const flashCopied = useCallback((text: string) => {
     setCopied(text);
     if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
@@ -723,6 +769,11 @@ const AuthenticatedApp: React.FC = () => {
               <span>nmem-view</span>
             </div>
             <div className="brand-actions">
+              {(offline || servedFromCache) && (
+                <span className={`net-pill ${offline ? 'offline' : 'cache'}`}>
+                  {offline ? '离线 · 读缓存' : '缓存命中'}
+                </span>
+              )}
               <span
                 className={`live-pill ${sseConnected ? 'online' : 'offline'}`}
                 title={
@@ -947,7 +998,9 @@ const AuthenticatedApp: React.FC = () => {
               ))}
             </div>
           ) : memories.length === 0 ? (
-            <div className="empty-list">没有匹配的记忆</div>
+            <div className="empty-list">
+              {offline ? '离线 · 没有缓存的记忆' : '没有匹配的记忆'}
+            </div>
           ) : (
             memories.map((mem, index) => {
               const isSelected = mem.edge_id === selectedId;
@@ -1082,7 +1135,11 @@ const AuthenticatedApp: React.FC = () => {
         ) : !detail ? (
           <div className="empty-main">
             <BookOpen size={36} />
-            <p>从左侧选择一条记忆查看结构化渲染与关系图</p>
+            <p>
+              {offline
+                ? '离线：这条记忆还没有缓存，联网后可读'
+                : '从左侧选择一条记忆查看结构化渲染与关系图'}
+            </p>
           </div>
         ) : (
           <div
