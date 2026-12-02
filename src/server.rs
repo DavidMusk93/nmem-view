@@ -44,6 +44,9 @@ pub struct AppState {
     pub events_tx: broadcast::Sender<ChangeEvent>,
     pub failed_logins: Arc<Mutex<VecDeque<Instant>>>,
     pub upgrade: UpgradeRuntime,
+    /// Serve SSE at all; when false the stream endpoint answers 204 so clients
+    /// degrade to the poll/pull path instead of reconnecting forever.
+    pub sse_enabled: bool,
 }
 
 impl AppState {
@@ -659,6 +662,9 @@ async fn sse_events(
     headers: HeaderMap,
 ) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     require_auth(&state, &headers)?;
+    if !state.sse_enabled {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let rx = state.events_tx.subscribe();
     let (watermark_seq, store_gen) = state.edge_db.current_watermark().unwrap_or((0, 0));
     let last_event_id = headers

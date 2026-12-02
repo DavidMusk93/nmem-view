@@ -123,6 +123,11 @@ pub struct ServeConfig {
     #[arg(long, env = "NMEM_VIEW_PUBLIC_URL")]
     pub public_url: Option<String>,
 
+    /// Disable the SSE stream (clients fall back to manual refresh; useful when a
+    /// proxy/terminal cannot stream, or for static previews)
+    #[arg(long, env = "NMEM_VIEW_DISABLE_SSE", default_value_t = false)]
+    pub disable_sse: bool,
+
     /// Fallback poll interval in milliseconds for DB change detection
     #[arg(long, env = "NMEM_VIEW_POLL_MS", default_value_t = 1000)]
     pub poll_ms: u64,

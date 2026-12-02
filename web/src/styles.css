@@ -2367,8 +2367,19 @@ pre {
 }
 
 .md-section-header {
-  padding: 13px 2px 9px;
+  padding: 12px 2px 8px;
   border-radius: 8px;
+  align-items: flex-start;
+}
+
+.md-section-title {
+  gap: 7px;
+  align-items: baseline;
+}
+
+.md-section-chevron {
+  color: var(--text-faint);
+  transform: translateY(1px);
 }
 
 .md-section-header:hover {
@@ -2397,9 +2408,34 @@ pre {
   display: none;
 }
 
-.md-section-body,
+/* Body follows the title's text edge (disclosure + accent bar indent) and is
+   separated by whitespace, not a second hairline under the header. */
+.md-section-body {
+  border-top: 0;
+  padding: 0 0 22px 24px;
+  font-size: 14.5px;
+  line-height: 1.75;
+}
+
+.md-section-body p,
+.md-section-body li {
+  max-width: 52em;
+}
+
+.md-section-body p {
+  margin: 8px 0;
+}
+
+.md-section-body > :first-child {
+  margin-top: 2px;
+}
+
 .md-free-section {
   padding-left: 2px;
+}
+
+.md-section + .md-section {
+  margin-top: 4px;
 }
 
 /* 3. The conclusion keeps the only tinted surface: it is the point of the page */
@@ -2462,7 +2498,8 @@ pre {
 /* 6. Wide screens: reader of a readable measure + one sticky rail.
       The inline outline is hidden here because it would be a second rail. */
 @media (min-width: 1680px) {
-  .detail-scroll {
+  /* Reader with something to say on the right: one rail, sticky. */
+  .detail-scroll.with-rail {
     display: grid;
     grid-template-columns: minmax(0, 820px) 340px;
     column-gap: 48px;
@@ -2472,32 +2509,156 @@ pre {
     padding: 24px 32px 88px;
   }
 
-  .detail-scroll > * {
+  .detail-scroll.with-rail > * {
     grid-column: 1;
     min-width: 0;
   }
 
-  .detail-scroll > .history-panel,
-  .detail-scroll > .detail-graph-panel {
+  .detail-scroll.with-rail > .history-panel,
+  .detail-scroll.with-rail > .detail-graph-panel {
     grid-column: 2;
     align-self: start;
     margin: 0;
   }
 
-  .detail-scroll > .history-panel {
+  .detail-scroll.with-rail > .history-panel {
     position: sticky;
     top: 20px;
   }
 
-  .detail-scroll > .detail-markdown-panel {
+  .detail-scroll.with-rail > .detail-markdown-panel {
     max-width: none;
   }
 
-  .rich-md-layout.with-toc {
+  /* the inline outline would be a second right rail here */
+  .detail-scroll.with-rail .rich-md-layout.with-toc {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .rich-md-toc {
+  .detail-scroll.with-rail .rich-md-toc {
     display: none;
   }
+
+  /* No relations, no graph: one centered reading column, outline kept inline. */
+  .detail-scroll.no-rail {
+    max-width: 940px;
+    margin: 0 auto;
+    padding: 24px 32px 88px;
+  }
+}
+
+/* --- Rail reads as a margin column, not another card --------------------- */
+@media (min-width: 1680px) {
+  .history-panel {
+    background: transparent;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
+    padding: 2px 0 2px 18px;
+  }
+
+  .history-panel > header {
+    margin-bottom: 2px;
+  }
+
+  .history-timeline {
+    border-left: 1px solid var(--border);
+  }
+}
+
+/* --- Design pass 2: the outline and toolbar join the document ------------ */
+.rich-md-toc {
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  padding: 2px 0 2px 14px;
+}
+
+.toc-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+  margin-bottom: 6px;
+}
+
+.toc-link {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.toc-link:hover {
+  color: var(--text);
+}
+
+.rich-md-controls .ghost-btn-sm {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.rich-md-controls .ghost-btn-sm:hover {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+
+.rich-md-controls .ghost-btn-sm.active {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+
+@media (min-width: 1680px) {
+  .detail-scroll.no-rail {
+    max-width: 1180px;
+  }
+
+  .detail-scroll.no-rail .detail-markdown-panel {
+    max-width: 980px;
+    margin: 0 auto;
+  }
+}
+
+/* --- Design pass 3: reduce colour noise, raise reading comfort ----------- */
+/* The list used tinted chips for every micro-fact (ASCII graph, relation
+   count). Apple lists carry one accent at most: keep the glyphs, drop the
+   filled backgrounds. */
+.mini-flag.cyan,
+.mini-flag.violet {
+  background: transparent;
+  color: var(--text-faint);
+  padding: 0;
+  font-size: 10.5px;
+}
+
+.mini-flag.cyan svg,
+.mini-flag.violet svg {
+  opacity: 0.85;
+}
+
+.memory-card-title {
+  font-size: 14px;
+  line-height: 1.42;
+}
+
+.memory-card-excerpt {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-faint);
+}
+
+.card-tag {
+  font-size: 10.5px;
+}
+
+.md-section-body {
+  font-size: 15px;
+  line-height: 1.78;
+}
+
+.md-conclusion-body {
+  font-size: 15.5px;
+  line-height: 1.75;
 }

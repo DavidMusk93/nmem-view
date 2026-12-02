@@ -341,6 +341,15 @@ const AuthenticatedApp: React.FC = () => {
     return Array.from(set);
   }, [memories]);
 
+  // A rail that has nothing to say is just a blank column: only reserve one
+  // when there is a graph or a relation history to show.
+  const hasRail = Boolean(
+    detail &&
+      (showGraph ||
+        detail.inbound_relations.length > 0 ||
+        detail.outbound_relations.length > 0),
+  );
+
   if (!auth) {
     return <div className="shared-state">正在连接 nmem-view...</div>;
   }
@@ -606,7 +615,7 @@ const AuthenticatedApp: React.FC = () => {
             <p>从左侧选择一条记忆查看结构化渲染与关系图</p>
           </div>
         ) : (
-          <div className="detail-scroll">
+          <div className={`detail-scroll ${hasRail ? 'with-rail' : 'no-rail'}`}>
             {/* Immutable evolution banner */}
             {detail.summary.evolution.superseded_by.length > 0 && (
               <div className="evolution-banner superseded">
@@ -744,7 +753,9 @@ const AuthenticatedApp: React.FC = () => {
               </section>
             )}
 
-            <MemoryHistory detail={detail} onNavigate={(id) => setSelectedId(id)} />
+            {hasRail && (
+              <MemoryHistory detail={detail} onNavigate={(id) => setSelectedId(id)} />
+            )}
 
             <section className="detail-markdown-panel">
               <RichMarkdown

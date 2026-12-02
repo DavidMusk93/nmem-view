@@ -54,6 +54,7 @@ fn setup_test_app_with_base(
             poll_seconds: 0,
             target: std::path::PathBuf::from("/tmp/nmem-view-test-binary"),
         },
+        sse_enabled: true,
     };
     let router = build_router(app_state, base_path);
     (dir, router, edge_db, edge_path)

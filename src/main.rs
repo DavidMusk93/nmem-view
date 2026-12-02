@@ -161,6 +161,7 @@ async fn main() -> Result<()> {
                 events_tx,
                 failed_logins: Arc::new(Mutex::new(VecDeque::new())),
                 upgrade: upgrade_runtime,
+                sse_enabled: !cfg.disable_sse,
             };
 
             let app = build_router(app_state, &cfg.base_path);

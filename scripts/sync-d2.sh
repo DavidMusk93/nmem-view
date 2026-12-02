@@ -34,7 +34,17 @@ ssh "$host" "set -e
   cargo test 2>&1 | grep -E 'test result:' | tail -2
   cargo clippy --all-targets -- -D warnings 2>&1 | grep -E '^error' || true
   NMEM_VIEW_BUILD_VERSION=\$(git rev-parse --short HEAD) cargo build --release 2>&1 | tail -1
-  install -o root -g root -m 0755 target/release/nmem-view /usr/local/bin/nmem-view
+  # Install over the binary the unit actually runs (a self-upgrading deployment
+  # keeps it under /var/lib/<app>/bin and symlinks /usr/local/bin to it).
+  target=\$(systemctl show $unit -p ExecStart --value | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+  [ -n "\$target" ] || target=/usr/local/bin/nmem-view
+  owner=\$(stat -c '%U:%G' "\$(dirname \$target)")
+  if [ "\$owner" = 'root:root' ]; then
+    install -o root -g root -m 0755 target/release/nmem-view "\$target"
+  else
+    install -o "\${owner%%:*}" -g "\${owner##*:}" -m 0755 target/release/nmem-view "\$target"
+  fi
+  echo \"installed -> \$target\"
   systemctl restart $unit
 "
 
