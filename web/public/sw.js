@@ -16,7 +16,7 @@ const DATA_CACHE = `nmem-view-data-${CACHE}`;
 const SHELL_CACHE = `nmem-view-shell-${CACHE}`;
 
 const CACHEABLE_API = /\/api\/(memories|spaces|tags|auth\/status)(\/|\?|$)/;
-const NEVER_CACHE = /\/api\/(auth|events|admin)\b/;
+const NEVER_CACHE = /\/api\/(auth|events|admin)\b|\/api\/memories\/[^/]+\/live-relations(?:\/|$)/;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

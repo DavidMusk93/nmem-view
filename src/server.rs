@@ -175,8 +175,12 @@ pub fn build_router(state: AppState, base_path: &str) -> Router {
 
 /// Cheap hardening for a service that is also exposed through a tunnel/CDN.
 async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let live_relations = req.uri().path().ends_with("/live-relations");
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
+    if live_relations {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     for (name, value) in [
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),

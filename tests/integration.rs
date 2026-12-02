@@ -160,6 +160,21 @@ async fn detail_validator_changes_when_relationships_change() {
 }
 
 #[tokio::test]
+async fn live_relations_are_never_http_cached() {
+    let (_dir, app, _edge_db, _edge_path) = setup_test_app(None, false);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/memories/any/live-relations")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+}
+
+#[tokio::test]
 async fn semantic_relation_uses_owner_type_and_ignores_deleted_links() {
     let (_dir, _app, edge_db, edge_path) = setup_test_app(None, false);
     let conn = Connection::open(&edge_path).unwrap();
