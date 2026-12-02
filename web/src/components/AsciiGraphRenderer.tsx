@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { copyText } from '../clipboard';
 import {
   Check,
   Code2,
@@ -73,7 +74,7 @@ export const AsciiGraphRenderer: React.FC<{ content: string; sectionHint?: strin
   const selectedPill = diagram.pills.find((p) => p.id === selectedPillId) ?? null;
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(content);
+    await copyText(content);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
@@ -300,7 +301,7 @@ export const AsciiGraphRenderer: React.FC<{ content: string; sectionHint?: strin
               <button
                 type="button"
                 className="ghost-btn-sm"
-                onClick={() => void navigator.clipboard.writeText(selectedPill.label)}
+                onClick={() => void copyText(selectedPill.label)}
               >
                 复制节点文本
               </button>

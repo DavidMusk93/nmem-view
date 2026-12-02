@@ -120,6 +120,7 @@ const MemoryGraphImpl: React.FC<{
 }> = ({ graph, depth, onDepthChange, onSelectMemory, compact }) => {
   const [zoom, setZoom] = useState(1);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
 
   const layout = useMemo(() => layoutGraph(graph), [graph]);
   const nodeMap = useMemo(
@@ -127,15 +128,34 @@ const MemoryGraphImpl: React.FC<{
     [layout.nodes],
   );
 
+  const activeNodeId = hoveredId ?? pinnedId;
+  const activeRelations = useMemo(() => {
+    if (!activeNodeId) return [];
+    return layout.edges
+      .filter((e) => e.from_edge_id === activeNodeId || e.to_edge_id === activeNodeId)
+      .map((e) => {
+        const otherId = e.from_edge_id === activeNodeId ? e.to_edge_id : e.from_edge_id;
+        const other = layout.nodes.find((n) => n.edge_id === otherId);
+        return {
+          id: e.relationship_id,
+          type: e.relation_type,
+          category: e.category,
+          direction: e.from_edge_id === activeNodeId ? 'out' : 'in',
+          title: other?.title ?? otherId,
+          at: other?.recorded_at_unix_ms ?? null,
+        };
+      });
+  }, [activeNodeId, layout.edges, layout.nodes]);
+
   const connectedToHovered = useMemo(() => {
-    if (!hoveredId) return null;
-    const set = new Set<string>([hoveredId]);
+    if (!activeNodeId) return null;
+    const set = new Set<string>([activeNodeId]);
     for (const e of layout.edges) {
-      if (e.from_edge_id === hoveredId) set.add(e.to_edge_id);
-      if (e.to_edge_id === hoveredId) set.add(e.from_edge_id);
+      if (e.from_edge_id === activeNodeId) set.add(e.to_edge_id);
+      if (e.to_edge_id === activeNodeId) set.add(e.from_edge_id);
     }
     return set;
-  }, [hoveredId, layout.edges]);
+  }, [activeNodeId, layout.edges]);
 
   if (graph.nodes.length <= 1 && graph.edges.length === 0) {
     return (
@@ -209,6 +229,21 @@ const MemoryGraphImpl: React.FC<{
         </div>
       </div>
 
+      {activeNodeId && activeRelations.length > 0 && (
+        <div className="graph-relations">
+          <span className="graph-relations-head">
+            {pinnedId === activeNodeId ? '已固定' : '关系'} · {activeRelations.length} 条
+          </span>
+          <div className="graph-relations-list">
+            {activeRelations.slice(0, 4).map((rel) => (
+              <span key={rel.id} className={`graph-relation-chip cat-${rel.category}`}>
+                <b>{rel.direction === 'out' ? '→' : '←'}</b> {rel.type}
+                <i>{rel.title.slice(0, 18)}</i>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="graph-viewport">
         <svg
           width={layout.width * zoom}
@@ -322,6 +357,10 @@ const MemoryGraphImpl: React.FC<{
                 onMouseEnter={() => setHoveredId(node.edge_id)}
                 onMouseLeave={() => setHoveredId(null)}
                 onClick={() => onSelectMemory?.(node.edge_id)}
+                onDoubleClick={(event) => {
+                  event.stopPropagation();
+                  setPinnedId((prev) => (prev === node.edge_id ? null : node.edge_id));
+                }}
               >
                 <rect width={node.w} height={node.h} rx={12} ry={12} className="rel-node-rect" />
                 <text x={14} y={24} className="rel-node-meta">

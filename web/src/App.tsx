@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
+  Copy,
   AlertCircle,
   ArrowRight,
   BookOpen,
@@ -35,6 +36,8 @@ import { RichMarkdown } from './components/RichMarkdown';
 import { MemoryGraph } from './components/MemoryGraph';
 import { ShareModal } from './components/ShareModal';
 import { MemoryHistory } from './components/MemoryHistory';
+import { CommandPalette } from './components/CommandPalette';
+import { copyText } from './clipboard';
 import type { TocEntry } from './components/RichMarkdown';
 import {
   evolutionStatusLabel,
@@ -128,6 +131,16 @@ const AuthenticatedApp: React.FC = () => {
   const [arrivedIds, setArrivedIds] = useState<string[]>([]);
   const arrivedTimerRef = useRef<number | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  const [preview, setPreview] = useState<{ id: string; top: number } | null>(null);
+  const [previewText, setPreviewText] = useState('');
+  const previewTimerRef = useRef<number | null>(null);
+  const previewFetchRef = useRef<string | null>(null);
+  const pullStartRef = useRef<number | null>(null);
+  const [pullY, setPullY] = useState(0);
+  const longPressRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [freshList, setFreshList] = useState(true);
   const [activeSection, setActiveSection] = useState('');
@@ -506,6 +519,11 @@ const AuthenticatedApp: React.FC = () => {
       }
       if (typing) return;
 
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
       if (event.key === '/') {
         event.preventDefault();
         searchInputRef.current?.focus();
@@ -546,6 +564,72 @@ const AuthenticatedApp: React.FC = () => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [memories, selectedId, graphDepth, selectMemory, prefetchMemory]);
+
+  const flashCopied = useCallback((text: string) => {
+    setCopied(text);
+    if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => setCopied(null), 1600);
+  }, []);
+
+  const copyCurrentId = useCallback(() => {
+    if (!detail) return;
+    void copyText(detail.summary.public_id).then((ok) => {
+      if (ok) flashCopied(detail.summary.public_id);
+    });
+  }, [detail, flashCopied]);
+
+  // Hover preview: 320ms of intent shows the first lines of the body in a
+  // non-interactive card next to the list (fine pointers only).
+  const openPreview = useCallback((id: string, top: number) => {
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
+    previewTimerRef.current = window.setTimeout(() => {
+      setPreview({ id, top });
+      const cached = memoryCache.get(id);
+      if (cached) {
+        setPreviewText(cached.content);
+      } else if (previewFetchRef.current !== id) {
+        previewFetchRef.current = id;
+        setPreviewText('');
+        void api
+          .memoryDetail(id)
+          .then((d) => {
+            if (d) {
+              memoryCache.set(id, d);
+              setPreviewText(d.content);
+            }
+          })
+          .catch(() => {});
+      }
+    }, 320);
+  }, []);
+
+  const closePreview = useCallback(() => {
+    if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
+    setPreview(null);
+    setPreviewText('');
+    previewFetchRef.current = null;
+  }, []);
+
+  // Long press on a card copies its public id (phones have no hover preview).
+  const startLongPress = useCallback(
+    (id: string, publicId: string) => {
+      if (longPressRef.current) window.clearTimeout(longPressRef.current);
+      longPressRef.current = window.setTimeout(() => {
+        void copyText(publicId).then((ok) => {
+          if (ok) flashCopied(publicId);
+        });
+        if (navigator.vibrate) navigator.vibrate?.(12);
+      }, 520);
+      void id;
+    },
+    [flashCopied],
+  );
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressRef.current) window.clearTimeout(longPressRef.current);
+    longPressRef.current = null;
+  }, []);
 
   const toggleTag = (label: string) => {
     setSelectedTags((prev) =>
@@ -673,9 +757,18 @@ const AuthenticatedApp: React.FC = () => {
               onChange={(e) => setSearchText(e.target.value)}
               placeholder="搜索记忆标题、正文、ID..."
             />
-            {searchText && (
+            {searchText ? (
               <button type="button" className="clear-btn" onClick={() => setSearchText('')}>
                 <X size={13} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="palette-key"
+                title="打开命令面板 (⌘K)"
+                onClick={() => setPaletteOpen(true)}
+              >
+                ⌘K
               </button>
             )}
             {searchText.trim().length >= 3 && (
@@ -800,7 +893,38 @@ const AuthenticatedApp: React.FC = () => {
           </button>
         </div>
 
-        <div className={`memory-list ${freshList ? 'fresh' : ''}`}>
+        <div
+          className={`memory-list ${freshList ? 'fresh' : ''}`}
+          style={pullY > 0 ? { transform: `translateY(${Math.min(pullY, 64)}px)` } : undefined}
+          onTouchStart={(event) => {
+            const el = event.currentTarget;
+            pullStartRef.current = el.scrollTop <= 0 ? event.touches[0]?.clientY ?? null : null;
+          }}
+          onTouchMove={(event) => {
+            const start = pullStartRef.current;
+            if (start === null) return;
+            const delta = (event.touches[0]?.clientY ?? start) - start;
+            setPullY(delta > 0 ? Math.min(delta * 0.5, 72) : 0);
+          }}
+          onTouchEnd={() => {
+            const shouldRefresh = pullY > 48;
+            pullStartRef.current = null;
+            setPullY(0);
+            if (shouldRefresh) {
+              clearVolatileCaches();
+              void loadFirstPage();
+            }
+          }}
+          onScroll={() => {
+            if (preview) closePreview();
+          }}
+        >
+          {pullY > 4 && (
+            <div className="pull-indicator" style={{ opacity: Math.min(1, pullY / 48) }}>
+              <RefreshCw size={13} className={pullY > 48 ? 'spin' : ''} />
+              {pullY > 48 ? '松开刷新' : '下拉刷新'}
+            </div>
+          )}
           {memories.length === 0 && listLoading ? (
             <div className="card-skeletons" aria-busy="true">
               {Array.from({ length: 6 }).map((_, i) => (
@@ -824,8 +948,17 @@ const AuthenticatedApp: React.FC = () => {
                   data-id={mem.edge_id}
                   className={`memory-card ${isSelected ? 'selected' : ''} status-${mem.evolution.status} ${arrivedIds.includes(mem.edge_id) ? 'just-arrived' : ''}`}
                   onClick={() => selectMemory(mem.edge_id)}
-                  onMouseEnter={() => prefetchMemory(mem.edge_id, graphDepth)}
+                  onMouseEnter={(event) => {
+                    prefetchMemory(mem.edge_id, graphDepth);
+                    openPreview(mem.edge_id, event.currentTarget.getBoundingClientRect().top);
+                  }}
                   onFocus={() => prefetchMemory(mem.edge_id, graphDepth)}
+                  onMouseLeave={closePreview}
+                  onTouchStart={() => startLongPress(mem.edge_id, mem.public_id)}
+                  onTouchEnd={cancelLongPress}
+                  onTouchMove={cancelLongPress}
+                  onTouchCancel={cancelLongPress}
+                  onContextMenu={(event) => event.preventDefault()}
                 >
                   <div className="memory-card-top">
                     <span className={`evo-dot status-${mem.evolution.status}`} />
@@ -1131,6 +1264,54 @@ const AuthenticatedApp: React.FC = () => {
         )}
       </main>
 
+      {preview && (
+        <div className="hover-preview" style={{ top: Math.max(72, Math.min(preview.top, window.innerHeight - 260)) }}>
+          <div className="hover-preview-body">
+            {previewText
+              ? previewText
+                  .replace(/```[a-z]*\n/g, '')
+                  .replace(/^#{1,6}\s*/gm, '')
+                  .split('\n')
+                  .filter((line) => line.trim().length > 0)
+                  .slice(0, 9)
+                  .join('\n')
+              : '正在预取正文…'}
+          </div>
+          <div className="hover-preview-foot">点击打开 · 悬停 320ms 显示</div>
+        </div>
+      )}
+
+      {copied && (
+        <div className="copied-pill">
+          <Copy size={12} />
+          已复制 {copied.slice(0, 18)}…
+        </div>
+      )}
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        sections={toc.map((item) => ({ id: item.id, heading: item.heading }))}
+        onOpenMemory={(id) => selectMemory(id)}
+        onShare={() => {
+          setPaletteOpen(false);
+          if (detail) setShareOpen(true);
+        }}
+        onToggleGraph={() => {
+          setPaletteOpen(false);
+          setShowGraph((v) => !v);
+        }}
+        onCopyId={() => {
+          setPaletteOpen(false);
+          copyCurrentId();
+        }}
+        onShowShortcuts={() => {
+          setPaletteOpen(false);
+          setShowShortcuts(true);
+        }}
+        currentTitle={detail?.summary.title}
+      />
+
       {showShortcuts && (
         <div className="shortcut-backdrop" onClick={() => setShowShortcuts(false)}>
           <div className="shortcut-card" onClick={(e) => e.stopPropagation()}>
@@ -1138,13 +1319,17 @@ const AuthenticatedApp: React.FC = () => {
             <ul>
               <li><kbd>j</kbd> / <kbd>↓</kbd> 下一条记忆</li>
               <li><kbd>k</kbd> / <kbd>↑</kbd> 上一条记忆</li>
+              <li><kbd>⌘K</kbd> / <kbd>Ctrl K</kbd> 命令面板（搜记忆 / 章节 / 动作）</li>
               <li><kbd>/</kbd> 聚焦搜索</li>
               <li><kbd>[</kbd> 折叠下一个小节</li>
               <li><kbd>]</kbd> 展开全部小节</li>
               <li><kbd>?</kbd> 显示/隐藏本面板</li>
               <li><kbd>Esc</kbd> 关闭面板 / 退出输入框</li>
             </ul>
-            <p>鼠标悬停列表项会预取正文；新到达的记忆会短暂高亮。</p>
+            <p>
+              鼠标悬停列表项会预取正文并浮出前几行预览；新到达的记忆会短暂高亮。
+              手机上：下拉刷新列表、长按卡片复制 public_id、正文右滑返回列表。
+            </p>
           </div>
         </div>
       )}
