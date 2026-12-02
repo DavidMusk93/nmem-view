@@ -42,6 +42,11 @@ import { UsageSheet } from './components/UsageSheet';
 import { copyText } from './clipboard';
 import {
   clearUsage,
+  clearActions,
+  clearRecent,
+  exportUsage,
+  getArticleScroll,
+  setArticleScroll,
   getActions,
   getHeatmap,
   getStreak,
@@ -480,8 +485,7 @@ const AuthenticatedApp: React.FC = () => {
       if (window.location.pathname !== targetPath) {
         window.history.replaceState(null, '', targetPath);
       }
-      // a new memory starts at the top of the document
-      mainPaneRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+      // scroll position is owned by the per-memory restore effect below
     }
   }, [selectedId, graphDepth, auth?.authenticated, loadDetailAndGraph]);
 
@@ -496,6 +500,45 @@ const AuthenticatedApp: React.FC = () => {
     });
     setLastSelected(detail.summary.edge_id);
   }, [detail?.summary.edge_id, detail?.summary.title, detail?.summary.public_id]);
+
+  // Remember the reading position inside each article and put the reader back
+  // there next time (per memory, cleared when you are near the top).
+  const restoreArticleRef = useRef<string | null>(null);
+  const lastScrollRef = useRef(0);
+  useEffect(() => {
+    if (!detail) return;
+    const id = detail.summary.edge_id;
+    if (restoreArticleRef.current === id) return;
+    restoreArticleRef.current = id;
+    const saved = getArticleScroll(id);
+    const pane = mainPaneRef.current;
+    if (!pane) return;
+    lastScrollRef.current = saved;
+    requestAnimationFrame(() => pane.scrollTo({ top: saved, behavior: 'auto' }));
+  }, [detail]);
+
+  useEffect(() => {
+    const pane = mainPaneRef.current;
+    if (!pane || !detail) return;
+    const id = detail.summary.edge_id;
+    let raf = 0;
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        lastScrollRef.current = pane.scrollTop;
+        setArticleScroll(id, pane.scrollTop);
+      });
+    };
+    pane.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      pane.removeEventListener('scroll', onScroll);
+      if (raf) cancelAnimationFrame(raf);
+      // use the remembered offset: by the time cleanup runs the pane may already
+      // belong to the next memory
+      setArticleScroll(id, lastScrollRef.current);
+    };
+  }, [detail]);
 
   // Reading progress is written straight to the DOM (no re-render per frame);
   // the active outline entry is driven by an IntersectionObserver on the
@@ -715,6 +758,17 @@ const AuthenticatedApp: React.FC = () => {
       }
     });
   }, [detail, flashCopied]);
+
+  const reopenLastPosition = useCallback(() => {
+    const remembered = getLastSelected();
+    if (!remembered) return;
+    const offset = getArticleScroll(remembered);
+    selectMemory(remembered);
+    const pane = mainPaneRef.current;
+    if (pane) {
+      window.setTimeout(() => pane.scrollTo({ top: offset, behavior: 'auto' }), 260);
+    }
+  }, [selectMemory]);
 
   const openUsage = useCallback(() => {
     setUsageStats(getStats());
@@ -1497,6 +1551,14 @@ const AuthenticatedApp: React.FC = () => {
           setShowShortcuts(true);
         }}
         currentTitle={detail?.summary.title}
+        reopenLabel={(() => {
+          const last = getRecent(1)[0];
+          if (!last) return undefined;
+          const offset = getArticleScroll(last.edgeId);
+          const where = offset >= 1000 ? `${(offset / 1000).toFixed(1)}k px` : `${offset}px`;
+          return `${last.title.slice(0, 16)} · ${where}`;
+        })()}
+        onReopenLast={getRecent(1)[0] ? reopenLastPosition : undefined}
         recent={getRecent(6).map((item) => ({
           edgeId: item.edgeId,
           title: item.title,
@@ -1521,6 +1583,28 @@ const AuthenticatedApp: React.FC = () => {
             setUsageActions([]);
           }}
           onClose={() => setUsageOpen(false)}
+          onExport={() => {
+            const blob = new Blob([exportUsage()], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `nmem-view-usage-${new Date().toISOString().slice(0, 10)}.json`;
+            link.click();
+            URL.revokeObjectURL(url);
+          }}
+          onClearActions={() => {
+            clearActions();
+            setUsageActions([]);
+            setUsageStats(getStats());
+            setUsageHeat(getHeatmap(12));
+            setUsageStreak(getStreak());
+          }}
+          onClearRecent={() => {
+            clearRecent();
+            setUsageRecent([]);
+            setUsageHeat(getHeatmap(12));
+            setUsageStreak(getStreak());
+          }}
           heatmap={usageHeat}
           streak={usageStreak}
         />

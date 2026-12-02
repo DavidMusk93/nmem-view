@@ -4182,3 +4182,13 @@ mark {
 .rel-node:active {
   cursor: grabbing;
 }
+
+.usage-card footer {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.usage-card footer .ghost-btn-sm.danger {
+  color: var(--rose);
+  border-color: color-mix(in srgb, var(--rose) 40%, transparent);
+}

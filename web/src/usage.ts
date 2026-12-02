@@ -39,6 +39,8 @@ interface Store {
   actions: ActionRecord[];
   lastSelected?: string;
   lastListScroll?: number;
+  /** reading position inside each article, so a memory reopens where you left it */
+  articleScroll?: Record<string, number>;
 }
 
 const empty = (): Store => ({ v: 1, recent: [], actions: [] });
@@ -108,6 +110,39 @@ export function setLastSelected(edgeId: string | null): void {
   const store = read();
   if (edgeId) store.lastSelected = edgeId;
   else delete store.lastSelected;
+  write(store);
+}
+
+export function setArticleScroll(edgeId: string, offset: number): void {
+  const store = read();
+  const map = store.articleScroll ?? {};
+  if (offset <= 40) delete map[edgeId];
+  else map[edgeId] = Math.round(offset);
+  store.articleScroll = map;
+  write(store);
+}
+
+export function getArticleScroll(edgeId: string): number {
+  return read().articleScroll?.[edgeId] ?? 0;
+}
+
+/** Downloadable snapshot of the record (the user owns this data). */
+export function exportUsage(): string {
+  const store = read();
+  return JSON.stringify({ exportedAt: new Date().toISOString(), ...store }, null, 2);
+}
+
+export function clearActions(): void {
+  const store = read();
+  store.actions = [];
+  write(store);
+}
+
+export function clearRecent(): void {
+  const store = read();
+  store.recent = [];
+  delete store.lastSelected;
+  delete store.articleScroll;
   write(store);
 }
 

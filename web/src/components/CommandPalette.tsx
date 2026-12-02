@@ -36,6 +36,8 @@ interface Props {
   onToggleGraph: () => void;
   onCopyId: () => void;
   onShowShortcuts: () => void;
+  reopenLabel?: string;
+  onReopenLast?: () => void;
   currentTitle?: string;
   /** recently opened memories, surfaced first when the query is empty */
   recent?: { edgeId: string; title: string; publicId: string; last?: number }[];
@@ -52,6 +54,8 @@ export const CommandPalette: React.FC<Props> = ({
   onShowShortcuts,
   currentTitle,
   recent = [],
+  reopenLabel,
+  onReopenLast,
 }) => {
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<MemorySummary[]>([]);
@@ -110,6 +114,17 @@ export const CommandPalette: React.FC<Props> = ({
       return `${Math.floor(hours / 24)} 天前打开`;
     };
     const actions: CommandItem[] = [
+      ...(onReopenLast
+        ? [
+            {
+              key: 'act:resume',
+              kind: 'action' as const,
+              label: '回到上次阅读位置',
+              hint: reopenLabel ?? '续读',
+              run: onReopenLast,
+            },
+          ]
+        : []),
       {
         key: 'act:share',
         kind: 'action' as const,
@@ -194,6 +209,8 @@ export const CommandPalette: React.FC<Props> = ({
     onToggleGraph,
     onCopyId,
     onShowShortcuts,
+    onReopenLast,
+    reopenLabel,
   ]);
 
   useEffect(() => {

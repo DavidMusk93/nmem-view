@@ -119,15 +119,49 @@ try {
     const recentRows = card?.querySelectorAll('.usage-list li').length ?? 0;
     const actionRows = card?.querySelectorAll('.usage-actions li').length ?? 0;
     const stored = localStorage.getItem('nmem_view_usage_v1');
+    const footerButtons = Array.from(card?.querySelectorAll('footer button') ?? []).map((b) => b.textContent?.trim());
     // clear and confirm it empties
+    // the footer now offers granular clears; use "全部清空"
     Array.from(card?.querySelectorAll('button') ?? [])
-      .find((b) => b.textContent?.includes('清空'))
+      .find((b) => b.textContent?.includes('全部清空'))
       ?.click();
     await wait(300);
     const afterClear = document.querySelectorAll('.usage-list li').length;
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    return { paletteHints, stats, recentRows, actionRows, hasStore: !!stored, afterClear };
+    return { paletteHints, stats, recentRows, actionRows, hasStore: !!stored, afterClear, footerButtons };
   });
+  const resume = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pane = document.querySelector('.main-pane');
+    const cards = Array.from(document.querySelectorAll('.memory-card'));
+    // switch to a known card first so the "back" target is deterministic
+    const origin = cards.find((c) => c.classList.contains('selected')) ?? cards[0];
+    origin?.click();
+    await wait(700);
+    pane.scrollTo({ top: 900 });
+    await wait(400);
+    const saved = Math.round(pane.scrollTop);
+    const other = cards.find((c) => c !== origin);
+    other?.click();
+    await wait(800);
+    const elsewhere = Math.round(pane.scrollTop);
+    origin?.click();
+    await wait(1000);
+    return { saved, elsewhere, restored: Math.round(pane.scrollTop) };
+  });
+  check(
+    'reading position is remembered per memory',
+    resume.saved > 600 && resume.elsewhere < 60 && Math.abs(resume.restored - resume.saved) < 60,
+    `saved ${resume.saved}, other ${resume.elsewhere}, restored ${resume.restored}`,
+  );
+
+  check(
+    'usage record offers export and granular clears',
+    ['导出 JSON', '清空动作', '清空最近访问', '全部清空'].every((label) =>
+      (usage.footerButtons ?? []).some((text) => text?.includes(label)),
+    ),
+    `${(usage.footerButtons ?? []).join(' / ')}`,
+  );
   check(
     'usage record captures visits and actions',
     usage.recentRows >= 2 && usage.actionRows >= 1 && usage.stats[0] >= 2 && usage.hasStore,
@@ -169,6 +203,86 @@ try {
   );
   check('phone reader exposes a back-to-list control', mobile.backVisible);
   check('phone reader sheet is on-screen', mobile.sheetLeft === 0, `left ${mobile.sheetLeft}px`);
+
+  // --- phone: real touch gestures (pull to refresh, long press copy) -------
+  const gesturePage = await browser.newPage();
+  const gestureRequests = [];
+  gesturePage.on('request', (request) => {
+    if (/\/api\/memories\?/.test(request.url())) gestureRequests.push(request.url());
+  });
+  await gesturePage.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  await gesturePage.goto(`${base}/${memoryPath}`, { waitUntil: 'networkidle2', timeout: 30000 });
+  await gesturePage.evaluate(() => {
+    // synthetic touches: `hasTouch` viewports accept TouchEvent dispatch, and
+    // React's delegated listeners receive them like real input
+    window.__fireTouch = (el, type, x, y) => {
+      const touch = new Touch({ identifier: 1, target: el, clientX: x, clientY: y });
+      const active = type === 'touchend' ? [] : [touch];
+      el.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          touches: active,
+          targetTouches: active,
+          changedTouches: [touch],
+        }),
+      );
+    };
+    // close the sheet so the list is reachable
+    document.querySelector('.mobile-back')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await new Promise((r) => setTimeout(r, 500));
+
+  const beforePull = gestureRequests.length;
+  const pullIndicator = await gesturePage.evaluate(async () => {
+    const list = document.querySelector('.memory-list');
+    list.scrollTop = 0;
+    const rect = list.getBoundingClientRect();
+    const x = Math.round(rect.x + rect.width / 2);
+    const y = Math.round(rect.y + 60);
+    window.__fireTouch(list, 'touchstart', x, y);
+    for (const dy of [40, 80, 120]) {
+      window.__fireTouch(list, 'touchmove', x, y + dy);
+      await new Promise((res) => setTimeout(res, 40));
+    }
+    const indicator = document.querySelector('.pull-indicator');
+    return indicator ? indicator.textContent?.trim() : null;
+  });
+  await gesturePage.evaluate(() => {
+    const list = document.querySelector('.memory-list');
+    window.__fireTouch(list, 'touchend', 0, 0);
+  });
+  await new Promise((r) => setTimeout(r, 1000));
+  const afterPull = gestureRequests.length;
+  const pullState = await gesturePage.evaluate(() => ({
+    gone: !document.querySelector('.pull-indicator'),
+    cards: document.querySelectorAll('.memory-card').length,
+  }));
+  check(
+    'phone pull-to-refresh shows the indicator and refetches',
+    pullIndicator?.includes('松开') === true && afterPull > beforePull && pullState.gone,
+    `indicator "${pullIndicator}", requests +${afterPull - beforePull}, cards ${pullState.cards}`,
+  );
+
+  const longPress = await gesturePage.evaluate(async () => {
+    const card = document.querySelector('.memory-card');
+    if (!card) return null;
+    const id = card.getAttribute('data-id');
+    const rect = card.getBoundingClientRect();
+    window.__fireTouch(card, 'touchstart', Math.round(rect.x + rect.width / 2), Math.round(rect.y + 30));
+    await new Promise((res) => setTimeout(res, 700));
+    window.__fireTouch(card, 'touchend', 0, 0);
+    await new Promise((res) => setTimeout(res, 400));
+    const chip = document.querySelector('.copied-pill');
+    return { id, chip: chip?.textContent?.trim() ?? null };
+  });
+  check(
+    'phone long-press copies the public id',
+    !!longPress && /已复制/.test(longPress.chip ?? ''),
+    longPress ? `${longPress.chip}` : 'no card',
+  );
+  await gesturePage.close();
 
   // --- phone: list header controls sit together (macOS window-controls style)
   const header = await phone.evaluate(() => {

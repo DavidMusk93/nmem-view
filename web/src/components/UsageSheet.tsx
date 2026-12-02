@@ -2,7 +2,7 @@
 // actions. Purely local (see usage.ts) — a read-only viewer has no business
 // reporting reading habits to a server.
 import React from 'react';
-import { Clock, Copy, Eye, HardDrive, Search, Share2, Trash2, X } from 'lucide-react';
+import { Clock, Copy, Download, Eye, HardDrive, Search, Share2, Trash2, X } from 'lucide-react';
 import type { ActionRecord, ActionKind, HeatCell, UsageStats, ViewRecord } from '../usage';
 
 interface Props {
@@ -12,6 +12,9 @@ interface Props {
   onOpen: (edgeId: string) => void;
   onClear: () => void;
   onClose: () => void;
+  onExport: () => void;
+  onClearActions: () => void;
+  onClearRecent: () => void;
   heatmap: { cells: HeatCell[]; days: number };
   streak: number;
 }
@@ -44,6 +47,9 @@ export const UsageSheet: React.FC<Props> = ({
   onOpen,
   onClear,
   onClose,
+  onExport,
+  onClearActions,
+  onClearRecent,
   heatmap,
   streak,
 }) => (
@@ -137,9 +143,21 @@ export const UsageSheet: React.FC<Props> = ({
       </section>
 
       <footer>
-        <button type="button" className="ghost-btn-sm" onClick={onClear}>
+        <button type="button" className="ghost-btn-sm" onClick={onExport}>
+          <Download size={12} />
+          导出 JSON
+        </button>
+        <button type="button" className="ghost-btn-sm" onClick={onClearActions}>
           <Trash2 size={12} />
-          清空记录
+          清空动作
+        </button>
+        <button type="button" className="ghost-btn-sm" onClick={onClearRecent}>
+          <Trash2 size={12} />
+          清空最近访问
+        </button>
+        <button type="button" className="ghost-btn-sm danger" onClick={onClear}>
+          <Trash2 size={12} />
+          全部清空
         </button>
       </footer>
     </div>
