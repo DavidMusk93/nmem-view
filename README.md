@@ -187,6 +187,20 @@ equivalent). Requests outside the prefix return `404`, so a prefix deployment
 owns exactly one mount point. Build without `NMEM_VIEW_BASE_PATH` for
 root-mounted serving.
 
+## UI Regression Guard (optional)
+
+Layout invariants that have broken before (a stretched hero that left a blank
+band, a selected list card that shrank to its meta row, a phone viewport with
+horizontal overflow) are covered by a headless-browser check:
+
+```bash
+npm i puppeteer-core                     # or set PUPPETEER_MODULE=/path/to/node_modules
+node scripts/ui-guard.mjs http://127.0.0.1:8787/nmem-view [m/<memory>]
+```
+
+It uses the app's `prefers-reduced-motion` path, so headless animation freezing
+does not produce false failures. Exit code 1 means a real regression.
+
 ## Quality Gates
 
 ```bash

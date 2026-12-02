@@ -3089,3 +3089,16 @@ body {
     overflow-y: auto;
   }
 }
+
+/* ==========================================================================
+   Fix: the selected card collapsed to its meta row
+   --------------------------------------------------------------------------
+   `.memory-list` is a fixed-height flex column; `.memory-card.selected` sets
+   `overflow: hidden` (for the accent bar), which also removes the automatic
+   minimum size of a flex item — so the selected card alone was allowed to shrink
+   and its title/excerpt/tags got clipped. Cards must never shrink.
+   ========================================================================== */
+.memory-list > .memory-card,
+.memory-card {
+  flex: 0 0 auto;
+}
