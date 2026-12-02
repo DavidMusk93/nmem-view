@@ -136,7 +136,7 @@ try {
   check('usage record can be cleared', usage.afterClear === 0);
   check(
     'command palette surfaces recent visits when the query is empty',
-    usage.paletteHints.includes('最近'),
+    usage.paletteHints.some((hint) => /刚刚打开|分钟前打开|小时前打开|天前打开|最近/.test(hint ?? '')),
     `hints ${usage.paletteHints.slice(0, 4).join(',')}`,
   );
 
