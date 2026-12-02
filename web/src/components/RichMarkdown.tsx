@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -354,15 +354,24 @@ const InteractiveTable: React.FC<{
   );
 };
 
+export interface TocEntry {
+  id: string;
+  heading: string;
+  accent: string;
+}
+
 export const RichMarkdown: React.FC<{
   content: string;
   onNavigateMemory?: (id: string) => void;
-}> = ({ content, onNavigateMemory }) => {
+  /** Render the outline outside the component (wide-screen rail) and report it. */
+  externalToc?: boolean;
+  onToc?: (items: TocEntry[]) => void;
+}> = ({ content, onNavigateMemory, externalToc = false, onToc }) => {
   const { sections } = useMemo(() => splitMarkdownSections(content), [content]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [showRaw, setShowRaw] = useState(false);
-  const [showToc, setShowToc] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1440 : false,
+  const [showToc, setShowToc] = useState(
+    () => !externalToc && typeof window !== 'undefined' && window.innerWidth >= 1440,
   );
   const [copiedAll, setCopiedAll] = useState(false);
 
@@ -390,6 +399,17 @@ export const RichMarkdown: React.FC<{
   };
 
   const tocItems = sections.filter((s) => s.heading !== null);
+
+  useEffect(() => {
+    if (!onToc) return;
+    onToc(
+      tocItems.map((sec) => ({
+        id: sec.id,
+        heading: sec.heading ?? '',
+        accent: sec.theme.accent,
+      })),
+    );
+  }, [onToc, tocItems.length, content]);
 
   return (
     <div className="rich-md-shell">
@@ -547,7 +567,7 @@ export const RichMarkdown: React.FC<{
             })}
           </div>
 
-          {showToc && tocItems.length > 2 && (
+          {showToc && !externalToc && tocItems.length > 2 && (
             <aside className="rich-md-toc">
               <div className="toc-title">文档目录</div>
               <nav>

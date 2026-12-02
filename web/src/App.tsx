@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ChevronLeft,
   AlertCircle,
   ArrowRight,
   BookOpen,
@@ -35,6 +36,7 @@ import { RichMarkdown } from './components/RichMarkdown';
 import { MemoryGraph } from './components/MemoryGraph';
 import { ShareModal } from './components/ShareModal';
 import { MemoryHistory } from './components/MemoryHistory';
+import type { TocEntry } from './components/RichMarkdown';
 import {
   evolutionStatusLabel,
   profileLabel,
@@ -81,6 +83,21 @@ const AuthenticatedApp: React.FC = () => {
     localStorage.setItem('nmem_view_theme_v2', theme);
   }, [theme]);
 
+  // Wide screens earn a third column (outline + tags + history) instead of
+  // leaving the right half of the viewport empty.
+  const [isWide, setIsWide] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1440,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1440px)');
+    const onChange = () => setIsWide(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const [toc, setToc] = useState<TocEntry[]>([]);
+
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [selectedSpace, setSelectedSpace] = useState<string>('');
@@ -107,6 +124,8 @@ const AuthenticatedApp: React.FC = () => {
   const [shareOpen, setShareOpen] = useState(false);
 
   const [sseConnected, setSseConnected] = useState(false);
+  const swipeStartX = useRef<number | null>(null);
+  const mainPaneRef = useRef<HTMLElement | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [liveToast, setLiveToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -259,6 +278,8 @@ const AuthenticatedApp: React.FC = () => {
       if (window.location.pathname !== targetPath) {
         window.history.replaceState(null, '', targetPath);
       }
+      // a new memory starts at the top of the document
+      mainPaneRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [selectedId, graphDepth, auth?.authenticated, loadDetailAndGraph]);
 
@@ -341,14 +362,17 @@ const AuthenticatedApp: React.FC = () => {
     return Array.from(set);
   }, [memories]);
 
-  // A rail that has nothing to say is just a blank column: only reserve one
-  // when there is a graph or a relation history to show.
-  const hasRail = Boolean(
+  // Reserve the third column only when it has something to put there: an
+  // outline, tags, relation history or the graph. An empty rail is just a
+  // blank column that makes the page look broken.
+  const railContent = Boolean(
     detail &&
-      (showGraph ||
+      (toc.length > 2 ||
+        detail.summary.labels.length > 0 ||
         detail.inbound_relations.length > 0 ||
         detail.outbound_relations.length > 0),
   );
+  const hasRail = Boolean(detail && (isWide ? railContent || showGraph : showGraph || railContent));
 
   if (!auth) {
     return <div className="shared-state">正在连接 nmem-view...</div>;
@@ -359,7 +383,7 @@ const AuthenticatedApp: React.FC = () => {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${selectedId ? 'reader-open' : ''}`}>
       {liveToast && (
         <div className="live-toast">
           <Activity size={14} />
@@ -606,7 +630,21 @@ const AuthenticatedApp: React.FC = () => {
         </div>
       </aside>
 
-      <main className="main-pane">
+      <main
+        className="main-pane"
+        ref={mainPaneRef}
+        onTouchStart={(event) => {
+          swipeStartX.current = event.touches[0]?.clientX ?? null;
+        }}
+        onTouchEnd={(event) => {
+          const start = swipeStartX.current;
+          swipeStartX.current = null;
+          if (start === null || window.innerWidth > 980) return;
+          const delta = (event.changedTouches[0]?.clientX ?? start) - start;
+          // swipe right from the edge = "back to the list" on phones
+          if (delta > 72) setSelectedId(null);
+        }}
+      >
         {detailLoading && !detail ? (
           <div className="empty-main">正在加载记忆...</div>
         ) : !detail ? (
@@ -615,7 +653,10 @@ const AuthenticatedApp: React.FC = () => {
             <p>从左侧选择一条记忆查看结构化渲染与关系图</p>
           </div>
         ) : (
-          <div className={`detail-scroll ${hasRail ? 'with-rail' : 'no-rail'}`}>
+          <div
+            key={detail.summary.edge_id}
+            className={`detail-scroll ${hasRail ? 'with-rail' : 'no-rail'}`}
+          >
             {/* Immutable evolution banner */}
             {detail.summary.evolution.superseded_by.length > 0 && (
               <div className="evolution-banner superseded">
@@ -690,6 +731,15 @@ const AuthenticatedApp: React.FC = () => {
                 <div className="detail-actions">
                   <button
                     type="button"
+                    className="mobile-back"
+                    onClick={() => setSelectedId(null)}
+                    aria-label="返回列表"
+                  >
+                    <ChevronLeft size={16} />
+                    列表
+                  </button>
+                  <button
+                    type="button"
                     className={`ghost-btn-sm ${showGraph ? 'active' : ''}`}
                     onClick={() => setShowGraph((v) => !v)}
                   >
@@ -724,7 +774,7 @@ const AuthenticatedApp: React.FC = () => {
                 <span>代际 #{detail.summary.generation}</span>
               </div>
 
-              {detail.summary.labels.length > 0 && (
+              {!isWide && detail.summary.labels.length > 0 && (
                 <div className="tag-row">
                   {detail.summary.labels.map((tag) => (
                     <button
@@ -742,25 +792,70 @@ const AuthenticatedApp: React.FC = () => {
               )}
             </header>
 
-            {showGraph && graph && (
-              <section className="detail-graph-panel">
-                <MemoryGraph
-                  graph={graph}
-                  depth={graphDepth}
-                  onDepthChange={setGraphDepth}
-                  onSelectMemory={(id) => setSelectedId(id)}
-                />
-              </section>
-            )}
+            <aside className="detail-rail">
+              {isWide && toc.length > 2 && (
+                <nav className="rail-block rail-outline">
+                  <div className="rail-title">文档目录</div>
+                  {toc.map((item) => (
+                    <a
+                      key={item.id}
+                      href={`#${item.id}`}
+                      className={`rail-link accent-${item.accent}`}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        document
+                          .getElementById(item.id)
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                    >
+                      {item.heading}
+                    </a>
+                  ))}
+                </nav>
+              )}
 
-            {hasRail && (
-              <MemoryHistory detail={detail} onNavigate={(id) => setSelectedId(id)} />
-            )}
+              {isWide && detail.summary.labels.length > 0 && (
+                <div className="rail-block rail-tags">
+                  <div className="rail-title">标签</div>
+                  <div className="rail-tag-list">
+                    {detail.summary.labels.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        className={`tag-chip ${selectedTags.includes(tag) ? 'active' : ''}`}
+                        style={{ '--tag-hue': tagHue(tag) } as React.CSSProperties}
+                        onClick={() => toggleTag(tag)}
+                      >
+                        <Tag size={11} />
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {hasRail && (
+                <MemoryHistory detail={detail} onNavigate={(id) => setSelectedId(id)} />
+              )}
+
+              {showGraph && graph && (
+                <section className="detail-graph-panel">
+                  <MemoryGraph
+                    graph={graph}
+                    depth={graphDepth}
+                    onDepthChange={setGraphDepth}
+                    onSelectMemory={(id) => setSelectedId(id)}
+                  />
+                </section>
+              )}
+            </aside>
 
             <section className="detail-markdown-panel">
               <RichMarkdown
                 content={detail.content}
                 onNavigateMemory={(id) => setSelectedId(id)}
+                externalToc={isWide}
+                onToc={setToc}
               />
             </section>
           </div>
