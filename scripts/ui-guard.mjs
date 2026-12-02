@@ -96,6 +96,17 @@ try {
     `card ${desk.card?.height}px, title ${desk.card?.titleHeight}px`,
   );
 
+  // --- replica freshness is visible (a frozen upstream must not look normal)
+  const freshness = await page.evaluate(() => {
+    const el = document.querySelector('.freshness');
+    return el ? { text: el.textContent?.trim(), stale: el.classList.contains('stale') } : null;
+  });
+  check(
+    'sidebar shows when the replica was last written',
+    !!freshness && /更新于|代际 #\d+/.test(freshness.text ?? ''),
+    freshness ? `${freshness.text}${freshness.stale ? ' (stale)' : ''}` : 'missing',
+  );
+
   // --- usage record (local only) ----------------------------------------
   const usage = await page.evaluate(async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));

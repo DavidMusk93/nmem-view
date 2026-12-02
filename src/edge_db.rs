@@ -110,6 +110,9 @@ pub struct MemoryListResponse {
     pub items: Vec<MemorySummary>,
     pub total: usize,
     pub store_generation: i64,
+    /// Newest write in the replica; the UI shows it so a stalled upstream is
+    /// visible instead of looking like an empty day.
+    pub newest_write_at_unix_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -454,6 +457,12 @@ impl EdgeDb {
         Ok(missing)
     }
 
+    /// Freshness of the replica, for health/UI ("last write N minutes ago").
+    pub fn newest_write_at(&self) -> Result<Option<i64>> {
+        let conn = self.connect_ro()?;
+        Ok(read_newest_write(&conn))
+    }
+
     pub fn current_watermark(&self) -> Result<(i64, i64)> {
         let conn = self.connect_ro()?;
         let store_gen = read_store_generation(&conn);
@@ -707,6 +716,7 @@ impl EdgeDb {
             items,
             total: total.max(0) as usize,
             store_generation,
+            newest_write_at_unix_ms: read_newest_write(&conn),
         })
     }
 
@@ -800,6 +810,7 @@ impl EdgeDb {
             items: paged,
             total,
             store_generation,
+            newest_write_at_unix_ms: read_newest_write(conn),
         })
     }
 
@@ -1027,6 +1038,19 @@ impl RelationshipIndex {
         }
         out
     }
+}
+
+/// Newest write timestamp across memories (cheap: one aggregate, 26k rows).
+fn read_newest_write(conn: &Connection) -> Option<i64> {
+    conn.query_row(
+        "SELECT MAX(COALESCE(o.updated_at_unix_ms, o.created_at_unix_ms))
+         FROM canonical_objects AS o
+         WHERE o.object_type IN ('Memory', 'Crystal')",
+        [],
+        |r| r.get::<_, Option<i64>>(0),
+    )
+    .ok()
+    .flatten()
 }
 
 fn read_store_generation(conn: &Connection) -> i64 {

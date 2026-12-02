@@ -4236,3 +4236,18 @@ section.section-flash {
   padding-left: 18px;
   border-left: 1px solid var(--border);
 }
+
+/* Replica freshness: a stale replica must be visible, not silent */
+.freshness {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.freshness.stale {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.freshness.stale::before {
+  content: '⚠ ';
+}

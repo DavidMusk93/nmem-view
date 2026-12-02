@@ -81,6 +81,7 @@ export interface MemoryListResponse {
   items: MemorySummary[];
   total: number;
   store_generation: number;
+  newest_write_at_unix_ms?: number | null;
 }
 
 export interface GraphNode {

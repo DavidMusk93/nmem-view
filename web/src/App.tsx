@@ -136,6 +136,7 @@ const AuthenticatedApp: React.FC = () => {
   const [memories, setMemories] = useState<MemorySummary[]>([]);
   const [totalMemories, setTotalMemories] = useState(0);
   const [storeGen, setStoreGen] = useState(0);
+  const [newestWriteAt, setNewestWriteAt] = useState<number | null>(null);
   const [listLoading, setListLoading] = useState(false);
 
   const [selectedId, setSelectedId] = useState<string | null>(() => {
@@ -283,6 +284,7 @@ const AuthenticatedApp: React.FC = () => {
         setMemories(cached.items);
         setTotalMemories(cached.total);
         setStoreGen(cached.store_generation);
+        setNewestWriteAt(cached.newest_write_at_unix_ms ?? null);
         setHasMore(cached.items.length < cached.total);
       }
       const [sp, tg, memRes] = await Promise.all([
@@ -295,6 +297,7 @@ const AuthenticatedApp: React.FC = () => {
       setMemories(memRes.items);
       setTotalMemories(memRes.total);
       setStoreGen(memRes.store_generation);
+      setNewestWriteAt(memRes.newest_write_at_unix_ms ?? null);
       setHasMore(memRes.items.length < memRes.total);
       // On phones the reader is a sheet: land on the list (like Mail on iOS)
       // instead of sliding a message in before the user asked for one.
@@ -338,6 +341,7 @@ const AuthenticatedApp: React.FC = () => {
       const res = await fetchPage(0);
       setTotalMemories(res.total);
       setStoreGen(res.store_generation);
+      setNewestWriteAt(res.newest_write_at_unix_ms ?? null);
       setHasMore(res.items.length < res.total);
       const freshIds = new Set(res.items.map((m) => m.edge_id));
       setMemories((prev) => {
@@ -1271,7 +1275,16 @@ const AuthenticatedApp: React.FC = () => {
         </div>
 
         <div className="sidebar-footer">
-          <span title="内容不可变 · 只读视图">代际 #{storeGen}</span>
+          <span
+            className={`freshness ${newestWriteAt && Date.now() - newestWriteAt > 30 * 60_000 ? 'stale' : ''}`}
+            title={
+              newestWriteAt
+                ? `副本最后写入 ${new Date(newestWriteAt).toLocaleString('zh-CN')} · 代际 #${storeGen}`
+                : `代际 #${storeGen}`
+            }
+          >
+            {newestWriteAt ? `更新于 ${formatRelativeTime(newestWriteAt)}` : `代际 #${storeGen}`}
+          </span>
           <button type="button" className="footer-hint" onClick={openUsage}>
             使用记录
           </button>

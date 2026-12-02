@@ -254,6 +254,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
         "search_installed": state.edge_db.search_installed(),
         "event_seq": seq,
         "store_generation": store_gen,
+        "newest_write_at_unix_ms": state.edge_db.newest_write_at().unwrap_or(None),
         "auth_enabled": state.auth_enabled(),
         "version": upgrade::installed_version(),
         "session_idle_minutes": state.session_idle_minutes,
@@ -695,9 +696,10 @@ async fn sse_events(
         .retry(Duration::from_secs(3))
         .data(
             serde_json::json!({
-                "seq": watermark_seq,
-                "store_generation": store_gen,
-            })
+                    "seq": watermark_seq,
+                    "store_generation": store_gen,
+            "newest_write_at_unix_ms": state.edge_db.newest_write_at().unwrap_or(None),
+                })
             .to_string(),
         ))];
 
@@ -708,10 +710,11 @@ async fn sse_events(
                 .id(watermark_seq.to_string())
                 .data(
                     serde_json::json!({
-                        "reason": "missed_events_on_reconnect",
-                        "seq": watermark_seq,
-                        "store_generation": store_gen,
-                    })
+                                    "reason": "missed_events_on_reconnect",
+                                    "seq": watermark_seq,
+                                    "store_generation": store_gen,
+                    "newest_write_at_unix_ms": state.edge_db.newest_write_at().unwrap_or(None),
+                                })
                     .to_string(),
                 )));
         }
