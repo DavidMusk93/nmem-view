@@ -38,7 +38,23 @@ import { ShareModal } from './components/ShareModal';
 import { MemoryHistory } from './components/MemoryHistory';
 import { CommandPalette } from './components/CommandPalette';
 import { Highlight } from './components/Highlight';
+import { UsageSheet } from './components/UsageSheet';
 import { copyText } from './clipboard';
+import {
+  clearUsage,
+  getActions,
+  getLastListScroll,
+  getLastSelected,
+  getRecent,
+  getStats,
+  recordAction,
+  recordView,
+  setLastListScroll,
+  setLastSelected,
+  type ActionRecord,
+  type UsageStats,
+  type ViewRecord,
+} from './usage';
 import type { TocEntry } from './components/RichMarkdown';
 import {
   evolutionStatusLabel,
@@ -134,6 +150,10 @@ const AuthenticatedApp: React.FC = () => {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sheetAnimating, setSheetAnimating] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [usageStats, setUsageStats] = useState<UsageStats | null>(null);
+  const [usageRecent, setUsageRecent] = useState<ViewRecord[]>([]);
+  const [usageActions, setUsageActions] = useState<ActionRecord[]>([]);
   const sheetTimerRef = useRef<number | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
@@ -267,7 +287,13 @@ const AuthenticatedApp: React.FC = () => {
       // On phones the reader is a sheet: land on the list (like Mail on iOS)
       // instead of sliding a message in before the user asked for one.
       if (window.innerWidth > 980) {
-        setSelectedId((prev) => prev ?? memRes.items[0]?.edge_id ?? null);
+        const remembered = getLastSelected();
+        const rememberedLoaded = remembered
+          ? memRes.items.some((m) => m.edge_id === remembered)
+          : false;
+        setSelectedId(
+          (prev) => prev ?? (rememberedLoaded ? remembered : null) ?? memRes.items[0]?.edge_id ?? null,
+        );
       }
       // entrance animation runs once per load, never on background refresh
       setFreshList(true);
@@ -344,6 +370,26 @@ const AuthenticatedApp: React.FC = () => {
     }, 150);
     return () => clearTimeout(t);
   }, [loadFirstPage]);
+
+  // Record committed searches (not every keystroke).
+  useEffect(() => {
+    const query = searchText.trim();
+    if (query.length < 2) return;
+    const timer = window.setTimeout(() => recordAction('search', query), 700);
+    return () => window.clearTimeout(timer);
+  }, [searchText]);
+
+  // Restore the list scroll offset of the previous visit.
+  const restoredScrollRef = useRef(false);
+  useEffect(() => {
+    if (restoredScrollRef.current || memories.length === 0) return;
+    restoredScrollRef.current = true;
+    const saved = getLastListScroll();
+    if (saved > 0) {
+      const list = document.querySelector('.memory-list') as HTMLElement | null;
+      list?.scrollTo({ top: saved });
+    }
+  }, [memories.length]);
 
   // Lazy loading: fetch the next page when the list bottom scrolls into view.
   useEffect(() => {
@@ -431,6 +477,18 @@ const AuthenticatedApp: React.FC = () => {
       mainPaneRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [selectedId, graphDepth, auth?.authenticated, loadDetailAndGraph]);
+
+  // Usage record: what was opened (local only). Keyed on the resolved memory so
+  // the entry carries its title even when the selection came from the URL.
+  useEffect(() => {
+    if (!detail) return;
+    recordView({
+      edgeId: detail.summary.edge_id,
+      title: detail.summary.title,
+      publicId: detail.summary.public_id,
+    });
+    setLastSelected(detail.summary.edge_id);
+  }, [detail?.summary.edge_id, detail?.summary.title, detail?.summary.public_id]);
 
   // Reading progress is written straight to the DOM (no re-render per frame);
   // the active outline entry is driven by an IntersectionObserver on the
@@ -571,6 +629,7 @@ const AuthenticatedApp: React.FC = () => {
 
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
+        recordAction('palette');
         setPaletteOpen((v) => !v);
         return;
       }
@@ -643,9 +702,19 @@ const AuthenticatedApp: React.FC = () => {
   const copyCurrentId = useCallback(() => {
     if (!detail) return;
     void copyText(detail.summary.public_id).then((ok) => {
-      if (ok) flashCopied(detail.summary.public_id);
+      if (ok) {
+        flashCopied(detail.summary.public_id);
+        recordAction('copy', detail.summary.public_id);
+      }
     });
   }, [detail, flashCopied]);
+
+  const openUsage = useCallback(() => {
+    setUsageStats(getStats());
+    setUsageRecent(getRecent(8));
+    setUsageActions(getActions(12));
+    setUsageOpen(true);
+  }, []);
 
   // Hover preview: 320ms of intent shows the first lines of the body in a
   // non-interactive card next to the list (fine pointers only).
@@ -960,7 +1029,10 @@ const AuthenticatedApp: React.FC = () => {
               className={`icon-btn-mini ${listMode === 'timeline' ? 'active' : ''}`}
               title={listMode === 'timeline' ? '切换为列表视图' : '切换为时间线视图'}
               aria-pressed={listMode === 'timeline'}
-              onClick={() => setListMode((v) => (v === 'list' ? 'timeline' : 'list'))}
+              onClick={() => {
+                recordAction('view-mode', listMode === 'list' ? 'timeline' : 'list');
+                setListMode((v) => (v === 'list' ? 'timeline' : 'list'));
+              }}
             >
               <Clock size={13} />
             </button>
@@ -1000,8 +1072,10 @@ const AuthenticatedApp: React.FC = () => {
               void loadFirstPage();
             }
           }}
-          onScroll={() => {
+          onScroll={(event) => {
             if (preview) closePreview();
+            const el = event.currentTarget;
+            if (el.scrollTop > 0) setLastListScroll(el.scrollTop);
           }}
         >
           {pullY > 4 && (
@@ -1134,8 +1208,13 @@ const AuthenticatedApp: React.FC = () => {
         </div>
 
         <div className="sidebar-footer">
-          <span>代际 #{storeGen}</span>
-          <span>内容不可变 · 只读视图</span>
+          <span title="内容不可变 · 只读视图">代际 #{storeGen}</span>
+          <button type="button" className="footer-hint" onClick={openUsage}>
+            使用记录
+          </button>
+          <button type="button" className="footer-hint" onClick={() => setShowShortcuts(true)}>
+            快捷键
+          </button>
         </div>
       </aside>
 
@@ -1263,7 +1342,10 @@ const AuthenticatedApp: React.FC = () => {
                   <button
                     type="button"
                     className="primary-btn-sm"
-                    onClick={() => setShareOpen(true)}
+                    onClick={() => {
+                      recordAction('share');
+                      setShareOpen(true);
+                    }}
                   >
                     <Share2 size={14} />
                     TTL 分享
@@ -1394,6 +1476,7 @@ const AuthenticatedApp: React.FC = () => {
         }}
         onToggleGraph={() => {
           setPaletteOpen(false);
+          recordAction('graph');
           setShowGraph((v) => !v);
         }}
         onCopyId={() => {
@@ -1405,7 +1488,31 @@ const AuthenticatedApp: React.FC = () => {
           setShowShortcuts(true);
         }}
         currentTitle={detail?.summary.title}
+        recent={getRecent(6).map((item) => ({
+          edgeId: item.edgeId,
+          title: item.title,
+          publicId: item.publicId,
+        }))}
       />
+
+      {usageOpen && usageStats && (
+        <UsageSheet
+          stats={usageStats}
+          recent={usageRecent}
+          actions={usageActions}
+          onOpen={(edgeId) => {
+            setUsageOpen(false);
+            selectMemory(edgeId);
+          }}
+          onClear={() => {
+            clearUsage();
+            setUsageStats(getStats());
+            setUsageRecent([]);
+            setUsageActions([]);
+          }}
+          onClose={() => setUsageOpen(false)}
+        />
+      )}
 
       {showShortcuts && (
         <div className="shortcut-backdrop" onClick={() => setShowShortcuts(false)}>

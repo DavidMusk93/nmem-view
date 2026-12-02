@@ -96,6 +96,50 @@ try {
     `card ${desk.card?.height}px, title ${desk.card?.titleHeight}px`,
   );
 
+  // --- usage record (local only) ----------------------------------------
+  const usage = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const cards = Array.from(document.querySelectorAll('.memory-card'));
+    cards[0]?.click();
+    await wait(500);
+    cards[1]?.click();
+    await wait(600);
+    // palette: recent group must be present with an empty query
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+    await wait(350);
+    const paletteHints = Array.from(document.querySelectorAll('.palette-item .palette-hint')).map((n) => n.textContent);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await wait(250);
+    // open the usage sheet from the footer
+    const openBtn = Array.from(document.querySelectorAll('.footer-hint')).find((b) => b.textContent?.includes('使用记录'));
+    openBtn?.click();
+    await wait(350);
+    const card = document.querySelector('.usage-card');
+    const stats = Array.from(card?.querySelectorAll('.usage-stats b') ?? []).map((n) => Number(n.textContent));
+    const recentRows = card?.querySelectorAll('.usage-list li').length ?? 0;
+    const actionRows = card?.querySelectorAll('.usage-actions li').length ?? 0;
+    const stored = localStorage.getItem('nmem_view_usage_v1');
+    // clear and confirm it empties
+    Array.from(card?.querySelectorAll('button') ?? [])
+      .find((b) => b.textContent?.includes('清空'))
+      ?.click();
+    await wait(300);
+    const afterClear = document.querySelectorAll('.usage-list li').length;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return { paletteHints, stats, recentRows, actionRows, hasStore: !!stored, afterClear };
+  });
+  check(
+    'usage record captures visits and actions',
+    usage.recentRows >= 2 && usage.actionRows >= 1 && usage.stats[0] >= 2 && usage.hasStore,
+    `recent ${usage.recentRows}, actions ${usage.actionRows}, stats ${usage.stats.join('/')}`,
+  );
+  check('usage record can be cleared', usage.afterClear === 0);
+  check(
+    'command palette surfaces recent visits when the query is empty',
+    usage.paletteHints.includes('最近'),
+    `hints ${usage.paletteHints.slice(0, 4).join(',')}`,
+  );
+
   // --- phone -------------------------------------------------------------
   const phone = await browser.newPage();
   await phone.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);

@@ -3958,3 +3958,182 @@ mark {
     transition: none;
   }
 }
+
+/* ==========================================================================
+   Usage record sheet (local only)
+   ========================================================================== */
+.usage-card {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(78vh, 720px);
+  overflow-y: auto;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 16px 18px 12px;
+  box-shadow: var(--shadow);
+  animation: nv-rise 0.18s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.usage-card header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.usage-card h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 620;
+}
+
+.usage-scope {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.usage-card header .icon-btn-mini {
+  margin-left: auto;
+}
+
+.usage-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  margin-bottom: 14px;
+}
+
+.usage-stats div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: center;
+}
+
+.usage-stats b {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.usage-stats span {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.usage-card h4 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.usage-card section + section {
+  margin-top: 14px;
+}
+
+.usage-list,
+.usage-actions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.usage-list button {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.usage-list button:hover {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.usage-title {
+  flex: 1;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-meta,
+.usage-actions time {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.usage-actions li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 2px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.usage-actions li:last-child {
+  border-bottom: 0;
+}
+
+.usage-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.usage-kind.kind-open { color: var(--sky); }
+.usage-kind.kind-search { color: var(--violet); }
+.usage-kind.kind-copy { color: var(--emerald); }
+.usage-kind.kind-share { color: var(--amber); }
+
+.usage-detail {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.usage-actions time {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.usage-empty {
+  margin: 4px 2px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.usage-card footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}

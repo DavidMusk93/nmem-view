@@ -37,6 +37,8 @@ interface Props {
   onCopyId: () => void;
   onShowShortcuts: () => void;
   currentTitle?: string;
+  /** recently opened memories, surfaced first when the query is empty */
+  recent?: { edgeId: string; title: string; publicId: string }[];
 }
 
 export const CommandPalette: React.FC<Props> = ({
@@ -49,6 +51,7 @@ export const CommandPalette: React.FC<Props> = ({
   onCopyId,
   onShowShortcuts,
   currentTitle,
+  recent = [],
 }) => {
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<MemorySummary[]>([]);
@@ -133,6 +136,20 @@ export const CommandPalette: React.FC<Props> = ({
         },
       }));
 
+    const recentItems: CommandItem[] =
+      q.length === 0
+        ? recent.slice(0, 5).map((m) => ({
+            key: `recent:${m.edgeId}`,
+            kind: 'memory' as const,
+            label: m.title || m.publicId,
+            hint: '最近',
+            run: () => {
+              onOpenMemory(m.edgeId);
+              onClose();
+            },
+          }))
+        : [];
+
     const memoryItems: CommandItem[] = hits.map((m) => ({
       key: `mem:${m.edge_id}`,
       kind: 'memory' as const,
@@ -144,8 +161,19 @@ export const CommandPalette: React.FC<Props> = ({
       },
     }));
 
-    return [...memoryItems, ...sectionItems, ...actions];
-  }, [query, hits, sections, onClose, onOpenMemory, onShare, onToggleGraph, onCopyId, onShowShortcuts]);
+    return [...recentItems, ...memoryItems, ...sectionItems, ...actions];
+  }, [
+    query,
+    hits,
+    recent,
+    sections,
+    onClose,
+    onOpenMemory,
+    onShare,
+    onToggleGraph,
+    onCopyId,
+    onShowShortcuts,
+  ]);
 
   useEffect(() => {
     setActive((prev) => (prev >= items.length ? 0 : prev));
