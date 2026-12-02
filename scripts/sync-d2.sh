@@ -34,6 +34,7 @@ git log --oneline -1
 
 cd web && NMEM_VIEW_BASE_PATH="$BASE" npm run build >/dev/null && cd ..
 
+cargo fmt -- --check
 cargo test 2>&1 | grep -E 'test result:' | tail -2
 cargo clippy --all-targets -- -D warnings 2>&1 | grep -E '^error' || true
 NMEM_VIEW_BUILD_VERSION=$(git rev-parse --short HEAD) cargo build --release 2>&1 | tail -1

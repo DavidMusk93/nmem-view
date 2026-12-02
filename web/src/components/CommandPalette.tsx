@@ -12,6 +12,7 @@ import {
   Type,
 } from 'lucide-react';
 import { api } from '../api';
+import { Highlight } from './Highlight';
 import type { MemoryListResponse, MemorySummary } from '../types';
 
 export interface PaletteSection {
@@ -164,7 +165,13 @@ export const CommandPalette: React.FC<Props> = ({
         label: s.heading,
         hint: '跳转',
         run: () => {
-          document.getElementById(s.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          const target = document.getElementById(s.id);
+          target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          // brief flash so the eye lands on the right section
+          if (target) {
+            target.classList.add('section-flash');
+            window.setTimeout(() => target.classList.remove('section-flash'), 1400);
+          }
           onClose();
         },
       }));
@@ -306,7 +313,9 @@ export const CommandPalette: React.FC<Props> = ({
               onClick={() => commit(index)}
             >
               <span className="palette-icon">{icon(item.kind)}</span>
-              <span className="palette-label">{item.label}</span>
+              <span className="palette-label">
+                <Highlight text={item.label} query={query.trim().replace(/^[>#@]/, '')} />
+              </span>
               {item.hint && <span className="palette-hint">{item.hint}</span>}
               {index === active && (
                 <span className="palette-enter">

@@ -169,10 +169,7 @@ pub fn build_router(state: AppState, base_path: &str) -> Router {
 }
 
 /// Cheap hardening for a service that is also exposed through a tunnel/CDN.
-async fn security_headers(
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
+async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     for (name, value) in [
@@ -800,11 +797,10 @@ async fn upgrade_status(
     authorize_upgrade(&state, &headers)?;
     let dir = state.upgrade.dir.clone();
     let poll = state.upgrade.poll_seconds;
-    let status = tokio::task::spawn_blocking(move || {
-        upgrade::status_blocking(dir.as_deref(), poll)
-    })
-    .await
-    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let status =
+        tokio::task::spawn_blocking(move || upgrade::status_blocking(dir.as_deref(), poll))
+            .await
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(status).into_response())
 }
 
@@ -862,7 +858,11 @@ async fn serve_spa(uri: Uri, Extension(base): Extension<String>) -> Response {
     if !raw_path.is_empty() && !raw_path.starts_with("api/") {
         if let Some(file) = WebAssets::get(raw_path) {
             let mime = mime_guess::from_path(raw_path).first_or_octet_stream();
-            let mut resp = (StatusCode::OK, [(header::CONTENT_TYPE, mime.as_ref())], file.data)
+            let mut resp = (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, mime.as_ref())],
+                file.data,
+            )
                 .into_response();
             // vite emits content-hashed file names under assets/, so they can be
             // cached forever; anything else must revalidate.
@@ -871,8 +871,10 @@ async fn serve_spa(uri: Uri, Extension(base): Extension<String>) -> Response {
             } else {
                 "public, max-age=300, must-revalidate"
             };
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(cache_control),
+            );
             return resp;
         }
     }
@@ -885,10 +887,8 @@ async fn serve_spa(uri: Uri, Extension(base): Extension<String>) -> Response {
             )
                 .into_response();
             // index.html names the current bundle: always revalidate.
-            resp.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("no-cache"),
-            );
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
             resp
         }
         None => (

@@ -155,7 +155,12 @@ impl StateDb {
         idle_ms: i64,
         absolute_hours: u64,
     ) -> Result<SessionTouch> {
-        self.touch_session_throttled(token, idle_ms, absolute_hours, DEFAULT_SESSION_RENEW_THROTTLE_MS)
+        self.touch_session_throttled(
+            token,
+            idle_ms,
+            absolute_hours,
+            DEFAULT_SESSION_RENEW_THROTTLE_MS,
+        )
     }
 
     pub fn touch_session_throttled(
@@ -183,8 +188,7 @@ impl StateDb {
         let Some((expires_at, last_seen, created_at)) = row else {
             return Ok(SessionTouch::default());
         };
-        let absolute_cap =
-            created_at + (absolute_hours.clamp(1, 24 * 365) as i64) * 3_600_000;
+        let absolute_cap = created_at + (absolute_hours.clamp(1, 24 * 365) as i64) * 3_600_000;
 
         if now >= expires_at || now >= absolute_cap || now - last_seen > idle_ms {
             let _ = conn.execute("DELETE FROM sessions WHERE token_hash = ?1", [&token_hash]);

@@ -187,6 +187,18 @@ equivalent). Requests outside the prefix return `404`, so a prefix deployment
 owns exactly one mount point. Build without `NMEM_VIEW_BASE_PATH` for
 root-mounted serving.
 
+## Everything CI runs, in one command
+
+```bash
+scripts/ci-local.sh            # cargo fmt --check, clippy -D warnings, tests, web build
+scripts/ci-local.sh --with-ui  # ... plus the browser guard against a seeded demo db
+PUPPETEER_MODULE=/path/to/node_modules CHROME_PATH=/path/to/chrome \
+  scripts/ci-local.sh --with-ui
+```
+
+`docs/ci.yml.example` calls the same script, so a green local run is the same
+evidence CI would produce.
+
 ## UI Regression Guard (optional)
 
 Layout invariants that have broken before (a stretched hero that left a blank

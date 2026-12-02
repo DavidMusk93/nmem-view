@@ -30,3 +30,24 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+
+  # Browser UI guard: layout invariants + touch gestures, against a seeded demo
+  # database (the same checks scripts/ci-local.sh --with-ui runs locally).
+  ui-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Chrome + driver
+        run: |
+          npm i -g puppeteer-core@23
+          echo "CHROME_PATH=$(which google-chrome || which chromium-browser || which chromium)" >> $GITHUB_ENV
+          echo "PUPPETEER_MODULE=$(npm root -g)/puppeteer-core" >> $GITHUB_ENV
+      - name: Gates
+        env:
+          BASE_PATH: /nmem-view
+        run: scripts/ci-local.sh --with-ui

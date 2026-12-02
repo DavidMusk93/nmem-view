@@ -349,10 +349,15 @@ async fn idle_session_expires_and_activity_renews_it() {
     let state_db = StateDb::open(&db_path).unwrap();
     let idle_ms = 30 * 60 * 1000i64; // 30 minute idle window
 
-    let token = state_db.create_session_with_idle(24, Some(idle_ms)).unwrap();
+    let token = state_db
+        .create_session_with_idle(24, Some(idle_ms))
+        .unwrap();
     let first = state_db.touch_session(&token, idle_ms, 24).unwrap();
     assert!(first.valid, "brand new session must be valid");
-    assert!(!first.renewed, "a just-created session needs no cookie refresh");
+    assert!(
+        !first.renewed,
+        "a just-created session needs no cookie refresh"
+    );
 
     // Activity 10 minutes later is inside the idle window but past the renewal
     // throttle (5 minutes), so the client must get a refreshed cookie.
@@ -364,13 +369,19 @@ async fn idle_session_expires_and_activity_renews_it() {
         )
         .unwrap();
     };
-    boot(unix_ms_now() - 10 * 60 * 1000, unix_ms_now() + 60 * 60 * 1000);
+    boot(
+        unix_ms_now() - 10 * 60 * 1000,
+        unix_ms_now() + 60 * 60 * 1000,
+    );
     let renewed = state_db.touch_session(&token, idle_ms, 24).unwrap();
     assert!(renewed.valid, "active session stays valid");
     assert!(renewed.renewed, "activity should refresh the cookie");
 
     // Idle past the window: rejected, and the row is dropped.
-    boot(unix_ms_now() - idle_ms - 500, unix_ms_now() + 60 * 60 * 1000);
+    boot(
+        unix_ms_now() - idle_ms - 500,
+        unix_ms_now() + 60 * 60 * 1000,
+    );
     assert!(
         !state_db.touch_session(&token, idle_ms, 24).unwrap().valid,
         "idle session must be rejected"
@@ -382,7 +393,9 @@ async fn idle_session_expires_and_activity_renews_it() {
     assert_eq!(remaining, 0, "expired session row must be deleted");
 
     // Absolute cap still applies to a continuously active session.
-    let capped = state_db.create_session_with_idle(24, Some(idle_ms)).unwrap();
+    let capped = state_db
+        .create_session_with_idle(24, Some(idle_ms))
+        .unwrap();
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         let created = unix_ms_now() - 25 * 60 * 60 * 1000;

@@ -96,11 +96,7 @@ async fn main() -> Result<()> {
             println!("Seeded demo nmem-edge database at {}", db.display());
             Ok(())
         }
-        Command::Upgrade {
-            dir,
-            binary,
-            check,
-        } => {
+        Command::Upgrade { dir, binary, check } => {
             let Some(pending) = upgrade::read_pending(&dir)? else {
                 println!("no upgrade staged in {}", dir.display());
                 return Ok(());
@@ -146,7 +142,11 @@ async fn main() -> Result<()> {
                 target: upgrade::running_exe()?,
             };
             if let Some(dir) = cfg.upgrade_dir.as_ref() {
-                spawn_upgrade_watcher(dir.clone(), upgrade_runtime.target.clone(), cfg.upgrade_poll_secs);
+                spawn_upgrade_watcher(
+                    dir.clone(),
+                    upgrade_runtime.target.clone(),
+                    cfg.upgrade_poll_secs,
+                );
             }
 
             let app_state = AppState {

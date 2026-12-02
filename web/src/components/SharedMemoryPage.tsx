@@ -3,7 +3,7 @@ import { Check, Clock, Copy, Eye, GitBranch, Lock, ShieldAlert, Tag } from 'luci
 import { api } from '../api';
 import { copyText } from '../clipboard';
 import type { PublicSharePayload } from '../types';
-import { RichMarkdown } from './RichMarkdown';
+import { RichMarkdown, type TocEntry } from './RichMarkdown';
 import { MemoryGraph } from './MemoryGraph';
 import {
   evolutionStatusLabel,
@@ -30,6 +30,14 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
   const progressRef = useRef<HTMLDivElement | null>(null);
+  const [toc, setToc] = useState<TocEntry[]>([]);
+  const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1440);
+
+  useEffect(() => {
+    const onResize = () => setWide(window.innerWidth >= 1440);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // Same reading-progress affordance as the main app (the share page scrolls the
   // document, not an inner pane).
@@ -82,7 +90,7 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
             <span className="brand-pill">nmem-view · 只读分享</span>
           </div>
         </header>
-        <main className="shared-main shared-main-enter">
+        <main className={`shared-main shared-main-enter ${wide && toc.length > 2 ? 'has-rail' : ''}`}>
           <div className="skel skel-title" />
           <div className="skel skel-meta" />
           <div className="skel skel-para" />
@@ -132,7 +140,7 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
         </div>
       </header>
 
-      <main className="shared-main shared-main-enter">
+      <main className={`shared-main shared-main-enter ${wide && toc.length > 2 ? 'has-rail' : ''}`}>
         <div className="detail-hero">
           <div className="detail-badges">
             <span className={`evo-pill status-${memory.summary.evolution.status}`}>
@@ -173,7 +181,33 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
           </section>
         )}
 
-        <RichMarkdown content={memory.content} />
+        <RichMarkdown content={memory.content} externalToc={wide} onToc={setToc} />
+
+        {wide && toc.length > 2 && (
+          <aside className="detail-rail shared-rail">
+            <nav className="rail-block rail-outline">
+              <div className="rail-title">文档目录</div>
+              {toc.map((item) => (
+                <a
+                  key={item.id}
+                  href={`#${item.id}`}
+                  className={`rail-link accent-${item.accent}`}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    const target = document.getElementById(item.id);
+                    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    if (target) {
+                      target.classList.add('section-flash');
+                      window.setTimeout(() => target.classList.remove('section-flash'), 1400);
+                    }
+                  }}
+                >
+                  {item.heading}
+                </a>
+              ))}
+            </nav>
+          </aside>
+        )}
       </main>
 
       <footer className="shared-footer">

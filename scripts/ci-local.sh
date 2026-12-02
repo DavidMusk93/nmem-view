@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# One command that runs everything CI (and a reviewer) should run:
+#
+#   scripts/ci-local.sh              # rust gates + web build
+#   scripts/ci-local.sh --with-ui    # ... plus the browser UI guard
+#
+# The UI part needs Chrome plus puppeteer-core:
+#   PUPPETEER_MODULE=/path/to/node_modules CHROME_PATH=/path/to/chrome \
+#     scripts/ci-local.sh --with-ui
+#
+# It builds against a throwaway demo database in a temp dir, so nothing touches
+# a production store.
+set -euo pipefail
+
+with_ui=0
+[[ ${1:-} == '--with-ui' ]] && with_ui=1
+
+repo=$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+cd "$repo"
+base_path=${BASE_PATH:-/nmem-view}
+tmp=$(mktemp -d)
+server_pid=''
+
+cleanup() {
+  [[ -n ${server_pid} ]] && kill "${server_pid}" 2>/dev/null || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+say() { printf '\n== %s\n' "$*"; }
+
+say "rust: fmt / clippy / tests"
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+say "web: build (base path ${base_path})"
+if [[ ! -d web/node_modules ]]; then
+  (cd web && npm ci --no-audit --no-fund)
+fi
+(cd web && NMEM_VIEW_BASE_PATH="$base_path" NMEM_VIEW_BUILD_VERSION="${NMEM_VIEW_BUILD_VERSION:-ci}" npm run build)
+
+if [[ ${with_ui} == 1 ]]; then
+  say "ui guard against a seeded demo instance"
+  cargo run --quiet --release -- seed-demo --db "$tmp/demo.sqlite3" --force
+  port=$(for candidate in $(seq 18080 18160); do
+    if ! lsof -nP -iTCP:"${candidate}" -sTCP:LISTEN >/dev/null 2>&1; then echo "${candidate}"; break; fi
+  done)
+  [[ -n ${port} ]] || { echo "no free port" >&2; exit 1; }
+  NMEM_VIEW_DB_PATH="$tmp/demo.sqlite3" \
+  NMEM_VIEW_STATE_DB="$tmp/state.sqlite3" \
+  NMEM_VIEW_DISABLE_AUTH=true \
+  NMEM_VIEW_DISABLE_SSE=true \
+  NMEM_VIEW_LISTEN="127.0.0.1:${port}" \
+  NMEM_VIEW_BASE_PATH="$base_path" \
+    ./target/release/nmem-view serve >"$tmp/server.log" 2>&1 &
+  server_pid=$!
+  for _ in $(seq 1 30); do
+    curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${port}${base_path}/api/health" && break
+    sleep 0.5
+  done
+  PUPPETEER_MODULE=${PUPPETEER_MODULE:-} timeout 240 \
+    node scripts/ui-guard.mjs "http://127.0.0.1:${port}${base_path}" ""
+else
+  say "ui guard skipped (pass --with-ui, needs Chrome + puppeteer-core)"
+fi
+
+say "all gates passed"

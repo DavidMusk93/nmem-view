@@ -4192,3 +4192,47 @@ mark {
   color: var(--rose);
   border-color: color-mix(in srgb, var(--rose) 40%, transparent);
 }
+
+/* Section flash after a jump (palette / outline) */
+@keyframes nv-section-flash {
+  0% {
+    background: color-mix(in srgb, var(--primary) 16%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+section.section-flash {
+  animation: nv-section-flash 1.3s ease-out both;
+  border-radius: 10px;
+}
+
+/* Share page: content + outline rail on wide screens (parity with the app) */
+@media (min-width: 1440px) {
+  .shared-main.has-rail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(240px, 15vw, 320px);
+    column-gap: clamp(24px, 3vw, 48px);
+    max-width: 1400px;
+    align-items: start;
+  }
+
+  .shared-main.has-rail > .shared-rail {
+    display: flex;
+    grid-column: 2;
+  }
+
+  .shared-rail {
+    position: sticky;
+    top: 76px;
+  }
+}
+
+.shared-rail {
+  display: none;
+  flex-direction: column;
+  gap: 18px;
+  padding-left: 18px;
+  border-left: 1px solid var(--border);
+}
