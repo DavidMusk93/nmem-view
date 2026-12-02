@@ -1245,9 +1245,15 @@ fn load_relationship_index_bfs(
         for chunk in frontier.chunks(400) {
             let ph = chunk_placeholders(chunk.len());
             let sql = format!(
-                "SELECT relationship_id, from_edge_id, to_edge_id, relation_type
+                "SELECT relationship_id, from_edge_id, to_edge_id,
+                    CASE WHEN relation_type = 'MEMORY_RELATES_TO' AND json_valid(canonical_json)
+                         THEN COALESCE(NULLIF(json_extract(canonical_json, '$.properties.relation_type'), ''), relation_type)
+                         ELSE relation_type END
                  FROM relationships
-                 WHERE from_edge_id IN ({ph}) OR to_edge_id IN ({ph})"
+                 WHERE (from_edge_id IN ({ph}) OR to_edge_id IN ({ph}))
+                   AND CASE WHEN relation_type = 'MEMORY_RELATES_TO' AND json_valid(canonical_json)
+                            THEN COALESCE(json_extract(canonical_json, '$.properties.status'), 'active') = 'active'
+                            ELSE 1 END"
             );
             let mut binds: Vec<&String> = chunk.iter().collect();
             binds.extend(chunk.iter());

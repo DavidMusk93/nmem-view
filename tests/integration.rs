@@ -160,6 +160,49 @@ async fn detail_validator_changes_when_relationships_change() {
 }
 
 #[tokio::test]
+async fn semantic_relation_uses_owner_type_and_ignores_deleted_links() {
+    let (_dir, _app, edge_db, edge_path) = setup_test_app(None, false);
+    let conn = Connection::open(&edge_path).unwrap();
+    let ids: Vec<String> = conn
+        .prepare("SELECT edge_id FROM canonical_objects WHERE object_type = 'Memory' LIMIT 2")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for (id, status) in [
+        ("semantic-active", "active"),
+        ("semantic-deleted", "deleted"),
+    ] {
+        let payload =
+            serde_json::json!({"properties": {"relation_type": "depends_on", "status": status}})
+                .to_string();
+        conn.execute(
+            "INSERT INTO relationships (relationship_id, remote_identity, from_edge_id, to_edge_id, relation_type, canonical_json, canonical_digest, generation) VALUES (?1, 'test', ?2, ?3, 'MEMORY_RELATES_TO', ?4, ?5, 1)",
+            rusqlite::params![id, ids[0], ids[1], payload, "a".repeat(64)],
+        ).unwrap();
+    }
+    let detail = edge_db.get_memory(&ids[0]).unwrap().unwrap();
+    assert_eq!(
+        detail
+            .outbound_relations
+            .iter()
+            .filter(|r| r.edge_id == ids[1] && r.relation_type == "depends_on")
+            .count(),
+        1
+    );
+    let graph = edge_db.get_memory_graph(&ids[0], 1).unwrap().unwrap();
+    assert!(graph
+        .edges
+        .iter()
+        .any(|e| e.relationship_id == "semantic-active" && e.relation_type == "depends_on"));
+    assert!(!graph
+        .edges
+        .iter()
+        .any(|e| e.relationship_id == "semantic-deleted"));
+}
+
+#[tokio::test]
 async fn totp_auth_replay_guard_and_ttl_share_flow() {
     let secret = generate_totp_secret();
     let (_dir, app, _edge_db, _edge_path) = setup_test_app(Some(secret.clone()), false);
