@@ -700,7 +700,7 @@ impl EdgeDb {
         let rel_index = load_relationship_index_bfs(&conn, &ids, 1)?;
         let items = rows
             .iter()
-            .map(|row| build_memory_summary(row, &labels_map, &rel_index))
+            .map(|row| build_memory_summary(row, &labels_map, &rel_index, text))
             .collect();
 
         Ok(MemoryListResponse {
@@ -774,7 +774,7 @@ impl EdgeDb {
 
         let mut items = Vec::with_capacity(rows.len());
         for row in &rows {
-            let summary = build_memory_summary(row, &labels_map, &rel_index);
+            let summary = build_memory_summary(row, &labels_map, &rel_index, query.q.as_deref());
             if let Some(ut) = query.unit_type.as_deref().filter(|s| !s.trim().is_empty()) {
                 if !summary.unit_type.eq_ignore_ascii_case(ut) {
                     continue;
@@ -857,7 +857,7 @@ impl EdgeDb {
         let focus = [edge_id.clone()];
         let labels_map = load_labels_for(&conn, &focus)?;
         let rel_index = load_relationship_index_bfs(&conn, &focus, 1)?;
-        let summary = build_memory_summary(&row, &labels_map, &rel_index);
+        let summary = build_memory_summary(&row, &labels_map, &rel_index, None);
         let parsed: Value = serde_json::from_str(&row.canonical_json).unwrap_or(Value::Null);
         let content = parsed
             .get("content")
@@ -1318,6 +1318,7 @@ fn build_memory_summary(
     row: &RawObjectRow,
     labels_map: &HashMap<String, Vec<String>>,
     rel_index: &RelationshipIndex,
+    highlight: Option<&str>,
 ) -> MemorySummary {
     let parsed: Value = serde_json::from_str(&row.canonical_json).unwrap_or(Value::Null);
     let content = parsed
@@ -1354,7 +1355,11 @@ fn build_memory_summary(
     let evolution = compute_evolution(&row.edge_id, rel_index);
     let inbound_len = rel_index.inbound.get(&row.edge_id).map_or(0, Vec::len);
     let outbound_len = rel_index.outbound.get(&row.edge_id).map_or(0, Vec::len);
-    let excerpt = extract_excerpt(content);
+    // When a search term is present, prefer an excerpt that actually contains it
+    // so the list can show why the memory matched.
+    let excerpt = highlight
+        .and_then(|needle| extract_match_snippet(content, needle))
+        .unwrap_or_else(|| extract_excerpt(content));
 
     MemorySummary {
         edge_id: row.edge_id.clone(),
@@ -1464,6 +1469,47 @@ fn extract_title(parsed: &Value, content: &str, fallback_id: &str) -> String {
         }
     }
     fallback_id.to_string()
+}
+
+/// Excerpt window centred on the first case-insensitive occurrence of `needle`,
+/// with a leading ellipsis when the match is not at the start of the body.
+fn extract_match_snippet(content: &str, needle: &str) -> Option<String> {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let haystack = content.to_lowercase();
+    let lower = needle.to_lowercase();
+    let byte_pos = haystack.find(&lower)?;
+    // byte offset in the lowercased string == byte offset in the original for
+    // ASCII-preserving lowercasing of CJK/ASCII content
+    let mut start = byte_pos.saturating_sub(60);
+    while start > 0 && !content.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (byte_pos + lower.len() + 120).min(content.len());
+    while end < content.len() && !content.is_char_boundary(end) {
+        end += 1;
+    }
+    let window = content[start..end].trim();
+    // strip markdown scaffolding so the snippet reads like prose
+    let cleaned = window
+        .lines()
+        .map(|line| line.trim_start_matches('#').trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('`', "")
+        .replace("**", "")
+        .replace("  ", " ");
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.push_str(&cleaned);
+    if end < content.len() {
+        out.push('…');
+    }
+    Some(truncate_chars(&out, 200))
 }
 
 fn extract_excerpt(content: &str) -> String {

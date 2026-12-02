@@ -37,6 +37,7 @@ import { MemoryGraph } from './components/MemoryGraph';
 import { ShareModal } from './components/ShareModal';
 import { MemoryHistory } from './components/MemoryHistory';
 import { CommandPalette } from './components/CommandPalette';
+import { Highlight } from './components/Highlight';
 import { copyText } from './clipboard';
 import type { TocEntry } from './components/RichMarkdown';
 import {
@@ -143,6 +144,7 @@ const AuthenticatedApp: React.FC = () => {
   const longPressRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [freshList, setFreshList] = useState(true);
+  const [listMode, setListMode] = useState<'list' | 'timeline'>('list');
   const [activeSection, setActiveSection] = useState('');
   const progressRef = useRef<HTMLDivElement | null>(null);
   const swipeStartX = useRef<number | null>(null);
@@ -882,6 +884,14 @@ const AuthenticatedApp: React.FC = () => {
           </span>
           <button
             type="button"
+            className={`icon-btn-mini ${listMode === 'timeline' ? 'active' : ''}`}
+            title={listMode === 'timeline' ? '切换为列表视图' : '切换为时间线视图'}
+            onClick={() => setListMode((v) => (v === 'list' ? 'timeline' : 'list'))}
+          >
+            <Clock size={12} />
+          </button>
+          <button
+            type="button"
             className="icon-btn-mini"
             title="刷新"
             onClick={() => {
@@ -939,9 +949,29 @@ const AuthenticatedApp: React.FC = () => {
           ) : memories.length === 0 ? (
             <div className="empty-list">没有匹配的记忆</div>
           ) : (
-            memories.map((mem) => {
+            memories.map((mem, index) => {
               const isSelected = mem.edge_id === selectedId;
+              const at = mem.recorded_at_unix_ms ?? mem.created_at_unix_ms;
+              const day = new Date(at);
+              const dayKey = `${day.getFullYear()}-${day.getMonth() + 1}-${day.getDate()}`;
+              const prev = index > 0 ? memories[index - 1] : null;
+              const prevAt = prev ? prev.recorded_at_unix_ms ?? prev.created_at_unix_ms : null;
+              const prevDay = prevAt ? new Date(prevAt) : null;
+              const prevKey = prevDay
+                ? `${prevDay.getFullYear()}-${prevDay.getMonth() + 1}-${prevDay.getDate()}`
+                : null;
+              const showDayHeader = listMode === 'timeline' && dayKey !== prevKey;
               return (
+                <React.Fragment key={mem.edge_id}>
+                {showDayHeader && (
+                  <div className="timeline-day">
+                    <span>
+                      {day.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })}
+                    </span>
+                    <i />
+                  </div>
+                )}
+
                 <button
                   key={mem.edge_id}
                   type="button"
@@ -978,11 +1008,17 @@ const AuthenticatedApp: React.FC = () => {
                       {formatRelativeTime(mem.recorded_at_unix_ms ?? mem.created_at_unix_ms)}
                     </span>
                   </div>
-                  <div className="memory-card-title">{mem.title}</div>
-                  {mem.excerpt && <p className="memory-card-excerpt">{mem.excerpt}</p>}
+                  <div className="memory-card-title">
+                    <Highlight text={mem.title} query={searchText.trim()} />
+                  </div>
+                  {mem.excerpt && (
+                    <p className="memory-card-excerpt">
+                      <Highlight text={mem.excerpt} query={searchText.trim()} />
+                    </p>
+                  )}
                   {mem.labels.length > 0 && (
                     <div className="memory-card-tags">
-                      {mem.labels.slice(0, 4).map((l) => (
+                      {mem.labels.map((l) => (
                         <span
                           key={l}
                           className="card-tag"
@@ -991,12 +1027,10 @@ const AuthenticatedApp: React.FC = () => {
                           {l}
                         </span>
                       ))}
-                      {mem.labels.length > 4 && (
-                        <span className="card-tag more">+{mem.labels.length - 4}</span>
-                      )}
                     </div>
                   )}
                 </button>
+                </React.Fragment>
               );
             })
           )}
@@ -1173,7 +1207,7 @@ const AuthenticatedApp: React.FC = () => {
                 <span>代际 #{detail.summary.generation}</span>
               </div>
 
-              {!isWide && detail.summary.labels.length > 0 && (
+              {detail.summary.labels.length > 0 && (
                 <div className="tag-row">
                   {detail.summary.labels.map((tag) => (
                     <button
@@ -1223,26 +1257,6 @@ const AuthenticatedApp: React.FC = () => {
                     </a>
                   ))}
                 </nav>
-              )}
-
-              {isWide && detail.summary.labels.length > 0 && (
-                <div className="rail-block rail-tags">
-                  <div className="rail-title">标签</div>
-                  <div className="rail-tag-list">
-                    {detail.summary.labels.map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        className={`tag-chip ${selectedTags.includes(tag) ? 'active' : ''}`}
-                        style={{ '--tag-hue': tagHue(tag) } as React.CSSProperties}
-                        onClick={() => toggleTag(tag)}
-                      >
-                        <Tag size={11} />
-                        {tag}
-                      </button>
-                    ))}
-                  </div>
-                </div>
               )}
 
               {hasRail && (
