@@ -14,13 +14,17 @@
 # root-mounted bundle and every asset 404s under /nmem-view.
 set -euo pipefail
 
+# Deploy and verification must not depend on an interactive ControlMaster: a
+# saturated mux silently fails these one-shot sessions.
+SSH_OPTS=(-o ControlMaster=no -o ControlPath=none -o BatchMode=yes)
+
 host=${1:-d2-ts}
 base_path=${2:-/nmem-view}
 
 say() { printf '\n== %s\n' "$*"; }
 
 say "sync the repo on $host to origin/main and rebuild"
-ssh "$host" "REPO=/opt/nmem-view UNIT=nmem-view BASE='$base_path' bash -s" <<'REMOTE'
+ssh "${SSH_OPTS[@]}" "$host" "REPO=/opt/nmem-view UNIT=nmem-view BASE='$base_path' bash -s" <<'REMOTE'
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$REPO"
@@ -59,13 +63,13 @@ REMOTE
 
 # wait for the post-upgrade restart to come back
 for _ in $(seq 1 20); do
-  if ssh "$host" "systemctl is-active --quiet nmem-view"; then break; fi
+  if ssh "${SSH_OPTS[@]}" "$host" "systemctl is-active --quiet nmem-view"; then break; fi
   sleep 1
 done
 sleep 2
 
 say "verify: served bundle == fresh dist, and the running version is origin/main"
-ssh "$host" "REPO=/opt/nmem-view UNIT=nmem-view bash -s" <<'REMOTE'
+ssh "${SSH_OPTS[@]}" "$host" "REPO=/opt/nmem-view UNIT=nmem-view bash -s" <<'REMOTE'
 set -euo pipefail
 cd "$REPO"
 listen=$(awk -F= '/^NMEM_VIEW_LISTEN=/{print $2}' /etc/nmem-view/env)
@@ -88,4 +92,11 @@ echo "health:"
 curl -s --max-time 10 "http://$listen$prefix/api/health"; echo
 REMOTE
 
+if [[ ${WITH_UI:-0} == 1 ]]; then
+  say "ui regression guard (desktop + phone) against the fresh build"
+  PUPPETEER_MODULE=${PUPPETEER_MODULE:-} "$(dirname "$0")/verify-ui.sh" "$host" "$base_path" "${UI_MEMORY_PATH:-}"
+fi
+
 say "done — the login OTP lives in /var/lib/nmem-view/totp.secret on the host"
+say "delivery check: WITH_UI=1 PUPPETEER_MODULE=/path/to/node_modules $0   (runs the browser guard)"
+

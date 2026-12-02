@@ -133,6 +133,8 @@ const AuthenticatedApp: React.FC = () => {
   const arrivedTimerRef = useRef<number | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [sheetAnimating, setSheetAnimating] = useState(false);
+  const sheetTimerRef = useRef<number | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const [preview, setPreview] = useState<{ id: string; top: number } | null>(null);
@@ -159,9 +161,24 @@ const AuthenticatedApp: React.FC = () => {
   // the whole page).
   const selectMemory = useCallback((id: string | null) => {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // On phones the reader is a sheet that slides in. Crossfading the article on
+    // top of that slide made the sheet bounce (two animations, one snapshot), so
+    // the sheet transition is the only motion there.
+    const mobile = window.innerWidth <= 980;
     const doc = document as Document & {
       startViewTransition?: (cb: () => void) => { finished: Promise<void> };
     };
+    if (mobile) {
+      if (reduced) {
+        setSelectedId(id);
+        return;
+      }
+      setSheetAnimating(true);
+      setSelectedId(id);
+      if (sheetTimerRef.current) window.clearTimeout(sheetTimerRef.current);
+      sheetTimerRef.current = window.setTimeout(() => setSheetAnimating(false), 380);
+      return;
+    }
     if (!reduced && typeof doc.startViewTransition === 'function') {
       doc.startViewTransition(() => setSelectedId(id));
     } else {
@@ -737,7 +754,7 @@ const AuthenticatedApp: React.FC = () => {
   }
 
   return (
-    <div className={`app-shell ${selectedId ? 'reader-open' : ''}`}>
+    <div className={`app-shell ${selectedId ? 'reader-open' : ''} ${sheetAnimating ? 'sheet-animating' : ''}`}>
       <div className="reading-progress" aria-hidden>
         <div className="reading-progress-bar" ref={progressRef} />
       </div>
@@ -933,25 +950,28 @@ const AuthenticatedApp: React.FC = () => {
           <span>
             记忆列表 · {memories.length} / {totalMemories}
           </span>
-          <button
-            type="button"
-            className={`icon-btn-mini ${listMode === 'timeline' ? 'active' : ''}`}
-            title={listMode === 'timeline' ? '切换为列表视图' : '切换为时间线视图'}
-            onClick={() => setListMode((v) => (v === 'list' ? 'timeline' : 'list'))}
-          >
-            <Clock size={12} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn-mini"
-            title="刷新"
-            onClick={() => {
-              clearVolatileCaches();
-              void loadFirstPage();
-            }}
-          >
-            <RefreshCw size={12} className={listLoading ? 'spin' : ''} />
-          </button>
+          <div className="list-header-actions">
+            <button
+              type="button"
+              className={`icon-btn-mini ${listMode === 'timeline' ? 'active' : ''}`}
+              title={listMode === 'timeline' ? '切换为列表视图' : '切换为时间线视图'}
+              aria-pressed={listMode === 'timeline'}
+              onClick={() => setListMode((v) => (v === 'list' ? 'timeline' : 'list'))}
+            >
+              <Clock size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn-mini"
+              title="刷新"
+              onClick={() => {
+                clearVolatileCaches();
+                void loadFirstPage();
+              }}
+            >
+              <RefreshCw size={13} className={listLoading ? 'spin' : ''} />
+            </button>
+          </div>
         </div>
 
         <div

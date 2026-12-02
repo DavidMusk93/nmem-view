@@ -3881,3 +3881,80 @@ mark {
   background: color-mix(in srgb, var(--sky) 12%, transparent);
   animation: nv-fade-in 0.16s ease both;
 }
+
+/* ==========================================================================
+   Mobile round: window-control style actions + a single sheet transition
+   ========================================================================== */
+
+/* The two list controls belong together (macOS window buttons), not spread out
+   by `space-between` with the counter in between. */
+.list-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.memory-list-header {
+  gap: 8px;
+}
+
+.list-header-actions .icon-btn-mini {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-faint);
+  background: transparent;
+}
+
+.list-header-actions .icon-btn-mini:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.list-header-actions .icon-btn-mini.active {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+@media (max-width: 980px) {
+  .list-header-actions {
+    gap: 6px;
+  }
+
+  /* 36px targets on touch, still visually a compact pair */
+  .list-header-actions .icon-btn-mini {
+    width: 34px;
+    height: 34px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+  }
+
+  .memory-list-header {
+    padding: 8px 12px;
+  }
+
+  /* While the sheet slides, nothing inside it animates: one motion only. */
+  .app-shell.sheet-animating .main-pane {
+    will-change: transform;
+    contain: paint;
+  }
+
+  .app-shell.sheet-animating .detail-main,
+  .app-shell.sheet-animating .detail-rail > *,
+  .app-shell.sheet-animating .detail-markdown-panel,
+  .app-shell.sheet-animating .detail-hero {
+    animation: none !important;
+  }
+
+  .app-shell.sheet-animating .md-section-collapse {
+    transition: none;
+  }
+}

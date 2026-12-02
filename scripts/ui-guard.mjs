@@ -125,6 +125,108 @@ try {
   );
   check('phone reader exposes a back-to-list control', mobile.backVisible);
   check('phone reader sheet is on-screen', mobile.sheetLeft === 0, `left ${mobile.sheetLeft}px`);
+
+  // --- phone: list header controls sit together (macOS window-controls style)
+  const header = await phone.evaluate(() => {
+    const group = document.querySelector('.list-header-actions');
+    const headerEl = document.querySelector('.memory-list-header');
+    if (!group || !headerEl) return null;
+    const buttons = Array.from(group.querySelectorAll('button')).map((b) => {
+      const r = b.getBoundingClientRect();
+      return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+    });
+    const g = group.getBoundingClientRect();
+    const h = headerEl.getBoundingClientRect();
+    return {
+      buttons,
+      gap: buttons.length === 2 ? Math.round(buttons[1].x - (buttons[0].x + buttons[0].w)) : -1,
+      rightGap: Math.round(h.right - g.right),
+      sameRow: buttons.length === 2 ? Math.abs(buttons[0].y - buttons[1].y) <= 1 : false,
+      touch: buttons.every((b) => b.w >= 32 && b.h >= 32),
+    };
+  });
+  check(
+    'phone list controls are grouped and adjacent',
+    header && header.gap >= 0 && header.gap <= 12 && header.sameRow && header.rightGap <= 14,
+    header ? `gap ${header.gap}px, right gap ${header.rightGap}px, same row ${header.sameRow}` : 'group missing',
+  );
+  check('phone list controls have 32px+ touch targets', header ? header.touch : false);
+
+  // --- phone: the reader sheet animates exactly once (no double bounce).
+  // Motion must be measured without `prefers-reduced-motion`, otherwise the app
+  // legitimately jumps instead of animating.
+  const motion = await browser.newPage();
+  await motion.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  await motion.goto(`${base}/${memoryPath}`, { waitUntil: 'networkidle2', timeout: 30000 });
+  await new Promise((r) => setTimeout(r, 700));
+
+  const sheetRun = await motion.evaluate(async () => {
+    const pane = document.querySelector('.main-pane');
+    const tx = () => {
+      const m = new DOMMatrixReadOnly(getComputedStyle(pane).transform);
+      return Math.round(m.m41);
+    };
+    const seenAnims = new Set();
+    const sample = async (ms, step = 30) => {
+      const out = [];
+      for (let t = 0; t < ms; t += step) {
+        out.push(tx());
+        for (const a of document.getAnimations()) {
+          seenAnims.add(a.animationName || a.constructor.name);
+        }
+        await new Promise((r) => setTimeout(r, step));
+      }
+      return out;
+    };
+    // close first (sheet is open at this point), then open again
+    const closeSamples = [];
+    document.querySelector('.mobile-back')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    closeSamples.push(...(await sample(450)));
+    const openSamples = [];
+    document.querySelector('.memory-card')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    openSamples.push(...(await sample(450)));
+    const anims = [...seenAnims];
+    return {
+      closeSamples,
+      openSamples,
+      observedAnims: anims,
+      viewTransitionAnims: anims.filter((n) => n.startsWith('-ua-view-transition')).length,
+    };
+  });
+  const monotonic = (values, direction) => {
+    const clean = values.filter((v, i) => i === 0 || v !== values[i - 1]);
+    for (let i = 1; i < clean.length; i++) {
+      if (direction === 'up' && clean[i] < clean[i - 1] - 2) return false;
+      if (direction === 'down' && clean[i] > clean[i - 1] + 2) return false;
+    }
+    return true;
+  };
+  const hasIntermediate = (values) => {
+    const uniq = [...new Set(values)];
+    return uniq.filter((v) => Math.abs(v) > 4 && Math.abs(v) < 394).length >= 2;
+  };
+  check(
+    'phone sheet closes in one monotonic motion',
+    sheetRun.closeSamples.length > 2 &&
+      monotonic(sheetRun.closeSamples, 'up') &&
+      hasIntermediate(sheetRun.closeSamples) &&
+      Math.abs(sheetRun.closeSamples.at(-1)) > 100,
+    `${sheetRun.closeSamples.join(',')}`,
+  );
+  check(
+    'phone sheet opens in one monotonic motion',
+    sheetRun.openSamples.length > 2 &&
+      monotonic(sheetRun.openSamples, 'down') &&
+      hasIntermediate(sheetRun.openSamples) &&
+      Math.abs(sheetRun.openSamples.at(-1)) < 40,
+    `${sheetRun.openSamples.join(',')}`,
+  );
+  check(
+    'phone switch does not stack a view transition on the sheet',
+    sheetRun.viewTransitionAnims === 0,
+    `${sheetRun.viewTransitionAnims} view-transition animations (seen: ${sheetRun.observedAnims.join(',') || 'none'})`,
+  );
+  await motion.close();
 } finally {
   await browser.close();
 }
