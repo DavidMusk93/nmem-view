@@ -11,6 +11,7 @@ use axum::Extension;
 use axum::{Json, Router};
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
@@ -443,10 +444,11 @@ async fn get_memory(
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match detail {
         Some(d) => {
-            // Memories are immutable, so a memory body can be cached for a long
-            // time: the digest is its version, and SSE tells the client when the
-            // surrounding store changed.
-            let etag = format!("\"{}\"", d.canonical_digest);
+            // The representation also contains mutable relations, labels and
+            // evolution metadata. Its validator must cover the whole response.
+            let bytes = serde_json::to_vec(&d)
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let etag = format!("\"{:x}\"", Sha256::digest(&bytes));
             if headers
                 .get(header::IF_NONE_MATCH)
                 .and_then(|v| v.to_str().ok())

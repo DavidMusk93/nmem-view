@@ -107,6 +107,59 @@ async fn triggers_capture_edge_writes_and_readonly_falls_back() {
 }
 
 #[tokio::test]
+async fn detail_validator_changes_when_relationships_change() {
+    let (_dir, app, _edge_db, edge_path) = setup_test_app(None, false);
+    let conn = Connection::open(&edge_path).unwrap();
+    let ids: Vec<String> = conn
+        .prepare("SELECT edge_id FROM canonical_objects WHERE object_type = 'Memory' LIMIT 2")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let uri = format!("/api/memories/{}", ids[0]);
+    let before = app
+        .clone()
+        .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let etag = before.headers()[header::ETAG].clone();
+    let initial = json_body(before).await;
+    let unchanged = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&uri)
+                .header(header::IF_NONE_MATCH, etag.clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+    conn.execute(
+        "INSERT INTO relationships (relationship_id, remote_identity, from_edge_id, to_edge_id, relation_type, canonical_json, canonical_digest, generation) VALUES ('test-new-relation', 'test', ?1, ?2, 'depends_on', '{}', ?3, 1)",
+        rusqlite::params![ids[0], ids[1], "a".repeat(64)],
+    ).unwrap();
+    let after = app
+        .oneshot(
+            Request::builder()
+                .uri(&uri)
+                .header(header::IF_NONE_MATCH, etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(after.status(), StatusCode::OK);
+    let updated = json_body(after).await;
+    assert_eq!(
+        updated["outbound_relations"].as_array().unwrap().len(),
+        initial["outbound_relations"].as_array().unwrap().len() + 1
+    );
+}
+
+#[tokio::test]
 async fn totp_auth_replay_guard_and_ttl_share_flow() {
     let secret = generate_totp_secret();
     let (_dir, app, _edge_db, _edge_path) = setup_test_app(Some(secret.clone()), false);

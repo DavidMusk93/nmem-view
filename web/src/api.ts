@@ -13,6 +13,7 @@ import { withBase } from './base';
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(withBase(url), {
     credentials: 'same-origin',
+    cache: 'no-cache',
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
@@ -74,15 +75,11 @@ export const api = {
     if (opts.offset) params.set('offset', String(opts.offset));
     return requestJson<MemoryListResponse>(`/api/memories?${params.toString()}`);
   },
-  /**
-   * Memory bodies are immutable and served with an ETag derived from their
-   * canonical digest; passing the cached digest turns an unchanged body into a
-   * 304 and `null`, so background revalidation never re-renders the article.
-   */
-  memoryDetail: async (id: string, ifNoneMatch?: string): Promise<MemoryDetail | null> => {
+  /** Detail includes mutable relationships, so always revalidate the full response. */
+  memoryDetail: async (id: string): Promise<MemoryDetail | null> => {
     const res = await fetch(withBase(`/api/memories/${encodeURIComponent(id)}`), {
       credentials: 'same-origin',
-      headers: ifNoneMatch ? { 'If-None-Match': `"${ifNoneMatch}"` } : undefined,
+      cache: 'no-cache',
     });
     if (res.status === 304) return null;
     if (!res.ok) {

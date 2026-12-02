@@ -151,8 +151,6 @@ const AuthenticatedApp: React.FC = () => {
   const [shareOpen, setShareOpen] = useState(false);
 
   const [sseConnected, setSseConnected] = useState(false);
-  const [pendingChanges, setPendingChanges] = useState(0);
-  const pendingTimerRef = useRef<number | null>(null);
   const [arrivedIds, setArrivedIds] = useState<string[]>([]);
   const arrivedTimerRef = useRef<number | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -352,8 +350,8 @@ const AuthenticatedApp: React.FC = () => {
           if (arrivedTimerRef.current) window.clearTimeout(arrivedTimerRef.current);
           arrivedTimerRef.current = window.setTimeout(() => setArrivedIds([]), 3200);
         }
-        // keep already loaded pages beyond the refreshed window
-        const tail = prev.slice(PAGE_SIZE).filter((m) => !freshIds.has(m.edge_id));
+        // Preserve loaded rows that moved beyond the refreshed first page.
+        const tail = prev.filter((m) => !freshIds.has(m.edge_id));
         return [...res.items, ...tail];
       });
     } catch {
@@ -457,14 +455,16 @@ const AuthenticatedApp: React.FC = () => {
       if (!cachedDetail && !opts?.silent) setDetailLoading(true);
       try {
         const [d, g] = await Promise.all([
-          api.memoryDetail(id, cachedDetail?.canonical_digest),
+          api.memoryDetail(id),
           api.memoryGraph(id, depth),
         ]);
-        // `null` means 304: the memory is unchanged and the article must not
-        // re-render (this is what used to flash on every trigger burst).
+        // A detail includes relationships as well as the immutable body. Keep
+        // the current object when the complete response is unchanged.
         if (d) {
           memoryCache.set(id, d);
-          setDetail(d);
+          setDetail((current) =>
+            current && JSON.stringify(current) === JSON.stringify(d) ? current : d,
+          );
         }
         if (g) {
           graphCache.set(`${id}|${depth}`, g);
@@ -614,20 +614,10 @@ const AuthenticatedApp: React.FC = () => {
           selectedId: curId,
           graphDepth: curDepth,
         } = latestHandlersRef.current;
-        const listScrolled =
-          (document.querySelector('.memory-list') as HTMLElement | null)?.scrollTop ?? 0;
-        const paneScrolled = mainPaneRef.current?.scrollTop ?? 0;
-        // Do not reorder the list under the pointer or reset the article the
-        // reader is in the middle of: surface a refresh affordance instead.
-        if (listScrolled > 8 || paneScrolled > 160) {
-          // coalesce a burst into one counter; it fades out when the burst stops
-          setPendingChanges((n) => Math.min(n + 1, 99));
-          if (pendingTimerRef.current) window.clearTimeout(pendingTimerRef.current);
-          pendingTimerRef.current = window.setTimeout(() => setPendingChanges(0), 30000);
-        } else {
-          clearVolatileCaches();
-          void mergePage();
-        }
+        // Refresh in the background even while reading. Browser scroll anchoring
+        // keeps the visible list position stable when new cards are prepended.
+        clearVolatileCaches();
+        void mergePage();
         if (curId) {
           // ETag revalidation keeps this free when nothing changed.
           void reloadDetail(curId, curDepth, { silent: true });
@@ -898,25 +888,6 @@ const AuthenticatedApp: React.FC = () => {
       <div className="reading-progress" aria-hidden>
         <div className="reading-progress-bar" ref={progressRef} />
       </div>
-
-      {pendingChanges > 0 && (
-        <button
-          type="button"
-          className="pending-pill"
-          onClick={() => {
-            setPendingChanges(0);
-            if (pendingTimerRef.current) window.clearTimeout(pendingTimerRef.current);
-            clearVolatileCaches();
-            const list = document.querySelector('.memory-list') as HTMLElement | null;
-            list?.scrollTo({ top: 0 });
-            void loadFirstPage();
-            if (selectedId) void loadDetailAndGraph(selectedId, graphDepth);
-          }}
-        >
-          <RefreshCw size={13} />
-          {pendingChanges >= 99 ? '99+' : pendingChanges} 条新变更 · 点击刷新
-        </button>
-      )}
 
       <aside className="sidebar">
         <div className="sidebar-top">
