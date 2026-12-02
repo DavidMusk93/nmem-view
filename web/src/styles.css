@@ -3048,3 +3048,44 @@ body {
     gap: 8px;
   }
 }
+
+/* ==========================================================================
+   Fix: the rail must not stretch the hero
+   --------------------------------------------------------------------------
+   Hero and rail used to share grid row 1, so the outline's height (≈460px)
+   stretched the hero — the reader opened with a blank band under the title.
+   Content (hero + article) is now one flex child; the rail is a sibling that
+   only affects its own width.
+   ========================================================================== */
+.detail-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+@media (min-width: 1440px) {
+  .detail-scroll.with-rail {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: clamp(24px, 3vw, 56px);
+    max-width: 1520px;
+    margin: 0 auto;
+    padding: 20px clamp(20px, 2vw, 40px) 96px;
+  }
+
+  .detail-main {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .detail-rail {
+    flex: 0 0 clamp(280px, 17vw, 360px);
+    position: sticky;
+    top: 16px;
+    align-self: flex-start;
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+  }
+}

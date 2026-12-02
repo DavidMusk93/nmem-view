@@ -657,6 +657,7 @@ const AuthenticatedApp: React.FC = () => {
             key={detail.summary.edge_id}
             className={`detail-scroll ${hasRail ? 'with-rail' : 'no-rail'}`}
           >
+            <div className="detail-main">
             {/* Immutable evolution banner */}
             {detail.summary.evolution.superseded_by.length > 0 && (
               <div className="evolution-banner superseded">
@@ -792,6 +793,18 @@ const AuthenticatedApp: React.FC = () => {
               )}
             </header>
 
+
+
+            <section className="detail-markdown-panel">
+              <RichMarkdown
+                content={detail.content}
+                onNavigateMemory={(id) => setSelectedId(id)}
+                externalToc={isWide}
+                onToc={setToc}
+              />
+            </section>
+            </div>
+
             <aside className="detail-rail">
               {isWide && toc.length > 2 && (
                 <nav className="rail-block rail-outline">
@@ -849,15 +862,6 @@ const AuthenticatedApp: React.FC = () => {
                 </section>
               )}
             </aside>
-
-            <section className="detail-markdown-panel">
-              <RichMarkdown
-                content={detail.content}
-                onNavigateMemory={(id) => setSelectedId(id)}
-                externalToc={isWide}
-                onToc={setToc}
-              />
-            </section>
           </div>
         )}
       </main>
