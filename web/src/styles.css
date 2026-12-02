@@ -2752,6 +2752,13 @@ pre {
   transition: color 0.16s ease, border-color 0.16s ease, padding-left 0.16s ease;
 }
 
+.live-relations .rail-link {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  text-align: left;
+}
+
 .rail-link::before {
   content: '';
   position: absolute;

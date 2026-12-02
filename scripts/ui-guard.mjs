@@ -403,6 +403,35 @@ try {
     `${sheetRun.viewTransitionAnims} view-transition animations (seen: ${sheetRun.observedAnims.join(',') || 'none'})`,
   );
   await motion.close();
+
+  // Synthetic owner reply isolates presentation from the availability of the
+  // real owner; the production-backed check is performed separately.
+  const livePage = await browser.newPage();
+  await livePage.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  await livePage.evaluateOnNewDocument(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/live-relations')) {
+        return Promise.resolve(new Response(JSON.stringify({ source: 'owner', relations: [
+          { direction: 'out', relation_type: 'depends_on', target_id: 'test-owner-target', target_title: 'Owner relation fixture' },
+        ] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      return original(input, init);
+    };
+  });
+  await livePage.goto(`${base}/${memoryPath}`, { waitUntil: 'networkidle2', timeout: 30000 });
+  await livePage.waitForSelector('.live-relations button', { timeout: 10000 });
+  const live = await livePage.evaluate(() => {
+    const button = document.querySelector('.live-relations button');
+    button.scrollIntoView({ block: 'center' });
+    const rect = button.getBoundingClientRect();
+    return { text: button.textContent, width: rect.width, height: rect.height, overflow: document.documentElement.scrollWidth > innerWidth };
+  });
+  check('phone displays owner relationship with a usable target',
+    live.text.includes('depends_on') && live.text.includes('Owner relation fixture') && live.width >= 32 && live.height >= 32 && !live.overflow,
+    `${live.width}×${live.height}px, overflow ${live.overflow}`);
+  await livePage.close();
 } finally {
   await browser.close();
 }
