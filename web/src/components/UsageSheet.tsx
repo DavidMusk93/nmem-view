@@ -3,7 +3,7 @@
 // reporting reading habits to a server.
 import React from 'react';
 import { Clock, Copy, Eye, HardDrive, Search, Share2, Trash2, X } from 'lucide-react';
-import type { ActionRecord, ActionKind, UsageStats, ViewRecord } from '../usage';
+import type { ActionRecord, ActionKind, HeatCell, UsageStats, ViewRecord } from '../usage';
 
 interface Props {
   stats: UsageStats;
@@ -12,6 +12,8 @@ interface Props {
   onOpen: (edgeId: string) => void;
   onClear: () => void;
   onClose: () => void;
+  heatmap: { cells: HeatCell[]; days: number };
+  streak: number;
 }
 
 const actionMeta: Record<ActionKind, { label: string; icon: React.ReactNode }> = {
@@ -42,6 +44,8 @@ export const UsageSheet: React.FC<Props> = ({
   onOpen,
   onClear,
   onClose,
+  heatmap,
+  streak,
 }) => (
   <div className="shortcut-backdrop" onClick={onClose}>
     <div className="usage-card" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal>
@@ -71,6 +75,24 @@ export const UsageSheet: React.FC<Props> = ({
           <span>单条最多</span>
         </div>
       </div>
+
+      <section>
+        <h4>
+          阅读热力 · 近 12 周{streak > 0 ? ` · 连续 ${streak} 天` : ''}
+        </h4>
+        <div className="usage-heatmap" role="img" aria-label="每日打开次数热力图">
+          {heatmap.cells.map((cell) => {
+            const level = cell.count === 0 ? 0 : cell.count <= 1 ? 1 : cell.count <= 3 ? 2 : 3;
+            return (
+              <i
+                key={cell.date}
+                className={`heat l${level}`}
+                title={`${cell.date} · ${cell.count} 次`}
+              />
+            );
+          })}
+        </div>
+      </section>
 
       <section>
         <h4>最近访问</h4>

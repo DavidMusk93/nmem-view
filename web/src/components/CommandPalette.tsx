@@ -38,7 +38,7 @@ interface Props {
   onShowShortcuts: () => void;
   currentTitle?: string;
   /** recently opened memories, surfaced first when the query is empty */
-  recent?: { edgeId: string; title: string; publicId: string }[];
+  recent?: { edgeId: string; title: string; publicId: string; last?: number }[];
 }
 
 export const CommandPalette: React.FC<Props> = ({
@@ -69,10 +69,12 @@ export const CommandPalette: React.FC<Props> = ({
     return () => window.clearTimeout(id);
   }, [open]);
 
-  // server-side search (BM25) so unloaded memories are reachable
+  // server-side search (BM25) so unloaded memories are reachable. Scope
+  // prefixes (`>`, `#`, `@`) are stripped so the server sees the term only.
   useEffect(() => {
     if (!open) return;
-    const q = query.trim();
+    const raw = query.trim();
+    const q = /^[>#@]/.test(raw) ? raw.slice(1).trim() : raw;
     if (q.length < 2) {
       setHits([]);
       setLoading(false);
@@ -81,7 +83,7 @@ export const CommandPalette: React.FC<Props> = ({
     setLoading(true);
     const timer = window.setTimeout(() => {
       api
-        .memories({ q, limit: 6, status: 'all' })
+        .memories({ q: q.trim(), limit: 6, status: 'all' })
         .then((res: MemoryListResponse) => setHits(res.items))
         .catch(() => setHits([]))
         .finally(() => setLoading(false));
@@ -90,7 +92,23 @@ export const CommandPalette: React.FC<Props> = ({
   }, [open, query]);
 
   const items = useMemo<CommandItem[]>(() => {
-    const q = query.trim().toLowerCase();
+    const raw = query.trim();
+    // scope prefixes: ">" actions only, "#" sections only, "@" memories only
+    const scope = raw.startsWith('>') ? 'action' : raw.startsWith('#') ? 'section' : raw.startsWith('@') ? 'memory' : null;
+    const q = (scope ? raw.slice(1) : raw).trim().toLowerCase();
+    const lastOpened = new Map<string, number>();
+    for (const item of recent) {
+      if (item.last) lastOpened.set(item.edgeId, item.last);
+    }
+    const ago = (at?: number) => {
+      if (!at) return undefined;
+      const minutes = Math.floor(Math.max(0, Date.now() - at) / 60000);
+      if (minutes < 1) return '刚刚打开';
+      if (minutes < 60) return `${minutes} 分钟前打开`;
+      const hours = Math.floor(minutes / 60);
+      if (hours < 24) return `${hours} 小时前打开`;
+      return `${Math.floor(hours / 24)} 天前打开`;
+    };
     const actions: CommandItem[] = [
       {
         key: 'act:share',
@@ -120,10 +138,10 @@ export const CommandPalette: React.FC<Props> = ({
         hint: '帮助',
         run: onShowShortcuts,
       },
-    ].filter((a) => !q || a.label.toLowerCase().includes(q));
+    ].filter((a) => (scope ? scope === 'action' : true) && (!q || a.label.toLowerCase().includes(q)));
 
     const sectionItems: CommandItem[] = sections
-      .filter((s) => !q || s.heading.toLowerCase().includes(q))
+      .filter((s) => (scope ? scope === 'section' : true) && (!q || s.heading.toLowerCase().includes(q)))
       .slice(0, 6)
       .map((s) => ({
         key: `sec:${s.id}`,
@@ -137,12 +155,12 @@ export const CommandPalette: React.FC<Props> = ({
       }));
 
     const recentItems: CommandItem[] =
-      q.length === 0
+      q.length === 0 && !scope
         ? recent.slice(0, 5).map((m) => ({
             key: `recent:${m.edgeId}`,
             kind: 'memory' as const,
             label: m.title || m.publicId,
-            hint: '最近',
+            hint: ago(m.last) ?? '最近',
             run: () => {
               onOpenMemory(m.edgeId);
               onClose();
@@ -150,11 +168,14 @@ export const CommandPalette: React.FC<Props> = ({
           }))
         : [];
 
-    const memoryItems: CommandItem[] = hits.map((m) => ({
+    const memoryItems: CommandItem[] =
+      scope && scope !== 'memory'
+        ? []
+        : hits.map((m) => ({
       key: `mem:${m.edge_id}`,
       kind: 'memory' as const,
       label: m.title || m.public_id,
-      hint: m.unit_type,
+      hint: ago(lastOpened.get(m.edge_id)) ?? m.unit_type,
       run: () => {
         onOpenMemory(m.edge_id);
         onClose();

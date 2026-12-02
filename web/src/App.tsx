@@ -43,6 +43,8 @@ import { copyText } from './clipboard';
 import {
   clearUsage,
   getActions,
+  getHeatmap,
+  getStreak,
   getLastListScroll,
   getLastSelected,
   getRecent,
@@ -154,6 +156,11 @@ const AuthenticatedApp: React.FC = () => {
   const [usageStats, setUsageStats] = useState<UsageStats | null>(null);
   const [usageRecent, setUsageRecent] = useState<ViewRecord[]>([]);
   const [usageActions, setUsageActions] = useState<ActionRecord[]>([]);
+  const [usageHeat, setUsageHeat] = useState<{ cells: { date: string; count: number }[]; days: number }>({
+    cells: [],
+    days: 84,
+  });
+  const [usageStreak, setUsageStreak] = useState(0);
   const sheetTimerRef = useRef<number | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
@@ -713,6 +720,8 @@ const AuthenticatedApp: React.FC = () => {
     setUsageStats(getStats());
     setUsageRecent(getRecent(8));
     setUsageActions(getActions(12));
+    setUsageHeat(getHeatmap(12));
+    setUsageStreak(getStreak());
     setUsageOpen(true);
   }, []);
 
@@ -1492,6 +1501,7 @@ const AuthenticatedApp: React.FC = () => {
           edgeId: item.edgeId,
           title: item.title,
           publicId: item.publicId,
+          last: item.last,
         }))}
       />
 
@@ -1511,6 +1521,8 @@ const AuthenticatedApp: React.FC = () => {
             setUsageActions([]);
           }}
           onClose={() => setUsageOpen(false)}
+          heatmap={usageHeat}
+          streak={usageStreak}
         />
       )}
 

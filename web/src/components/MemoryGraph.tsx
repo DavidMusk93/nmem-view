@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GitBranch, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import type { GraphEdge, GraphNode, MemoryGraphResponse } from '../types';
 import { evolutionStatusLabel, unitTypeLabel } from '../labels';
@@ -123,9 +123,49 @@ const MemoryGraphImpl: React.FC<{
   const [pinnedId, setPinnedId] = useState<string | null>(null);
 
   const layout = useMemo(() => layoutGraph(graph), [graph]);
+  const focusId = layout.nodes.find((n) => n.is_focus)?.edge_id ?? 'focus';
+  const storageKey = `nmem_view_graph_pos_v1:${focusId}`;
+
+  // Manual node placement: dragging a node pins it, and the layout is remembered
+  // per focus memory so returning to a graph keeps the arrangement you made.
+  const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      return raw ? (JSON.parse(raw) as Record<string, { x: number; y: number }>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const dragRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    try {
+      if (Object.keys(positions).length === 0) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, JSON.stringify(positions));
+    } catch {
+      // placement is a preference, never a hard requirement
+    }
+  }, [positions, storageKey]);
+
+  const positioned = useMemo(
+    () =>
+      layout.nodes.map((node) => {
+        const moved = positions[node.edge_id];
+        return moved ? { ...node, x: moved.x, y: moved.y } : node;
+      }),
+    [layout.nodes, positions],
+  );
+
   const nodeMap = useMemo(
-    () => new Map(layout.nodes.map((n) => [n.edge_id, n])),
-    [layout.nodes],
+    () => new Map(positioned.map((n) => [n.edge_id, n])),
+    [positioned],
   );
 
   const activeNodeId = hoveredId ?? pinnedId;
@@ -168,7 +208,7 @@ const MemoryGraphImpl: React.FC<{
 
   return (
     <div className={`graph-card ${compact ? 'compact' : ''}`}>
-      <div className="graph-toolbar">
+      <div className="graph-toolbar" title="拖拽节点可调整布局（会记住）· 双击固定高亮 · Ctrl/⌘ + 滚轮缩放">
         <div className="graph-legend">
           <span className="legend-item">
             <i className="legend-dot cat-evolution" />
@@ -213,8 +253,11 @@ const MemoryGraphImpl: React.FC<{
           <button
             type="button"
             className="icon-btn-mini"
-            onClick={() => setZoom(1)}
-            title="重置"
+            onClick={() => {
+              setZoom(1);
+              setPositions({});
+            }}
+            title="重置缩放与节点位置"
           >
             <RotateCcw size={13} />
           </button>
@@ -244,7 +287,14 @@ const MemoryGraphImpl: React.FC<{
           </div>
         </div>
       )}
-      <div className="graph-viewport">
+      <div
+        className="graph-viewport"
+        onWheel={(event) => {
+          if (!event.ctrlKey && !event.metaKey) return;
+          event.preventDefault();
+          setZoom((z) => Math.min(1.8, Math.max(0.6, +(z - Math.sign(event.deltaY) * 0.1).toFixed(2))));
+        }}
+      >
         <svg
           width={layout.width * zoom}
           height={layout.height * zoom}
@@ -342,7 +392,7 @@ const MemoryGraphImpl: React.FC<{
             );
           })}
 
-          {layout.nodes.map((node) => {
+          {positioned.map((node) => {
             const isDimmed =
               connectedToHovered !== null && !connectedToHovered.has(node.edge_id);
             const titleTrim =
@@ -356,7 +406,35 @@ const MemoryGraphImpl: React.FC<{
                 }`}
                 onMouseEnter={() => setHoveredId(node.edge_id)}
                 onMouseLeave={() => setHoveredId(null)}
-                onClick={() => onSelectMemory?.(node.edge_id)}
+                onPointerDown={(event) => {
+                  event.stopPropagation();
+                  (event.currentTarget as SVGGElement).setPointerCapture?.(event.pointerId);
+                  dragRef.current = {
+                    id: node.edge_id,
+                    startX: event.clientX,
+                    startY: event.clientY,
+                    originX: node.x,
+                    originY: node.y,
+                    moved: false,
+                  };
+                }}
+                onPointerMove={(event) => {
+                  const drag = dragRef.current;
+                  if (!drag || drag.id !== node.edge_id) return;
+                  const dx = (event.clientX - drag.startX) / zoom;
+                  const dy = (event.clientY - drag.startY) / zoom;
+                  if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+                  if (!drag.moved) return;
+                  setPositions((prev) => ({
+                    ...prev,
+                    [node.edge_id]: { x: drag.originX + dx, y: drag.originY + dy },
+                  }));
+                }}
+                onPointerUp={() => {
+                  const drag = dragRef.current;
+                  dragRef.current = null;
+                  if (drag && !drag.moved) onSelectMemory?.(node.edge_id);
+                }}
                 onDoubleClick={(event) => {
                   event.stopPropagation();
                   setPinnedId((prev) => (prev === node.edge_id ? null : node.edge_id));

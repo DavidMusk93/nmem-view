@@ -4137,3 +4137,48 @@ mark {
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
+
+/* Reading heatmap (12 weeks, Monday-first grid) */
+.usage-heatmap {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(7, 10px);
+  grid-auto-columns: 10px;
+  gap: 3px;
+  padding: 4px 2px 2px;
+}
+
+.usage-heatmap .heat {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.usage-heatmap .heat.l1 { background: color-mix(in srgb, var(--primary) 28%, transparent); }
+.usage-heatmap .heat.l2 { background: color-mix(in srgb, var(--primary) 52%, transparent); }
+.usage-heatmap .heat.l3 { background: color-mix(in srgb, var(--primary) 80%, transparent); }
+
+/* Share page footer */
+.shared-footer {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 18px 24px calc(28px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  border-top: 1px solid var(--border);
+}
+
+/* Graph: nodes are draggable now */
+.rel-node {
+  cursor: grab;
+}
+
+.rel-node:active {
+  cursor: grabbing;
+}

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { Clock, Eye, GitBranch, Lock, ShieldAlert, Tag } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Clock, Copy, Eye, GitBranch, Lock, ShieldAlert, Tag } from 'lucide-react';
 import { api } from '../api';
+import { copyText } from '../clipboard';
 import type { PublicSharePayload } from '../types';
 import { RichMarkdown } from './RichMarkdown';
 import { MemoryGraph } from './MemoryGraph';
@@ -27,6 +28,21 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
   const [remaining, setRemaining] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const progressRef = useRef<HTMLDivElement | null>(null);
+
+  // Same reading-progress affordance as the main app (the share page scrolls the
+  // document, not an inner pane).
+  useEffect(() => {
+    const paint = () => {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const ratio = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+      if (progressRef.current) progressRef.current.style.transform = `scaleX(${ratio})`;
+    };
+    window.addEventListener('scroll', paint, { passive: true });
+    paint();
+    return () => window.removeEventListener('scroll', paint);
+  }, [payload]);
 
   useEffect(() => {
     let active = true;
@@ -91,6 +107,9 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
 
   return (
     <div className="shared-page">
+      <div className="reading-progress" aria-hidden>
+        <div className="reading-progress-bar" ref={progressRef} />
+      </div>
       <header className="shared-banner">
         <div className="shared-banner-left">
           <span className="brand-pill">nmem-view · 只读分享</span>
@@ -156,6 +175,24 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
 
         <RichMarkdown content={memory.content} />
       </main>
+
+      <footer className="shared-footer">
+        <span>只读快照 · 内容不可变 · TTL 剩余 {formatCountdown(remaining)}</span>
+        <button
+          type="button"
+          className="ghost-btn-sm"
+          onClick={async () => {
+            const ok = await copyText(window.location.href);
+            if (ok) {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1600);
+            }
+          }}
+        >
+          {copied ? <Check size={12} /> : <Copy size={12} />}
+          {copied ? '已复制链接' : '复制分享链接'}
+        </button>
+      </footer>
     </div>
   );
 };

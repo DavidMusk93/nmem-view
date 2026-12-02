@@ -144,6 +144,56 @@ export function getStats(): UsageStats {
   };
 }
 
+export interface HeatCell {
+  date: string; // YYYY-MM-DD (local)
+  count: number;
+}
+
+/** Per-day open counts for the last `weeks` weeks (local time, Monday-first). */
+export function getHeatmap(weeks = 12): { cells: HeatCell[]; days: number } {
+  const store = read();
+  const counts = new Map<string, number>();
+  for (const action of store.actions) {
+    if (action.kind !== 'open') continue;
+    const d = new Date(action.at);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const totalDays = weeks * 7;
+  const start = new Date(today);
+  start.setDate(start.getDate() - (totalDays - 1));
+  const cells: HeatCell[] = [];
+  for (let i = 0; i < totalDays; i += 1) {
+    const d = new Date(start);
+    d.setDate(start.getDate() + i);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    cells.push({ date: key, count: counts.get(key) ?? 0 });
+  }
+  return { cells, days: totalDays };
+}
+
+/** Consecutive days (ending today or yesterday) with at least one open. */
+export function getStreak(): number {
+  const { cells } = getHeatmap(52);
+  const active = new Set(cells.filter((cell) => cell.count > 0).map((cell) => cell.date));
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  const key = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  if (!active.has(key(day))) {
+    day.setDate(day.getDate() - 1);
+    if (!active.has(key(day))) return 0;
+  }
+  let streak = 0;
+  while (active.has(key(day))) {
+    streak += 1;
+    day.setDate(day.getDate() - 1);
+  }
+  return streak;
+}
+
 export function clearUsage(): void {
   write(empty());
 }
