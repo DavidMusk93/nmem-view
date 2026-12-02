@@ -41,6 +41,15 @@ const browser = await puppeteer.launch({
 });
 
 try {
+  // --- first paint -------------------------------------------------------
+  // The bundle is ~250KB gzipped; index.html must ship a boot skeleton (and the
+  // pre-mount theme script) so the first paint is never a blank canvas.
+  {
+    const html = await (await fetch(`${base}/`)).text();
+    check('index.html ships a boot skeleton', html.includes('nv-boot') && html.includes('nv-skel'));
+    check('index.html resolves the theme before paint', html.includes('nmem_view_theme'));
+  }
+
   // --- desktop -----------------------------------------------------------
   const page = await browser.newPage();
   // headless freezes animation timelines; the app honours this media query

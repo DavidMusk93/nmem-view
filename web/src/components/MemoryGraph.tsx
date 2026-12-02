@@ -111,7 +111,7 @@ function layoutGraph(graph: MemoryGraphResponse): {
   };
 }
 
-export const MemoryGraph: React.FC<{
+const MemoryGraphImpl: React.FC<{
   graph: MemoryGraphResponse;
   depth?: number;
   onDepthChange?: (d: number) => void;
@@ -342,3 +342,5 @@ export const MemoryGraph: React.FC<{
     </div>
   );
 };
+
+export const MemoryGraph = React.memo(MemoryGraphImpl);

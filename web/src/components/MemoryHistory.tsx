@@ -1,6 +1,7 @@
 // Timeline of how one memory relates to its history: what it evolved from,
 // what replaced it, and whether later memories confirmed or disputed it.
 // This is the primary reading aid for "what happened to this conclusion".
+import { memo } from 'react';
 import { ArrowRight, CheckCircle2, GitBranch, HelpCircle, XCircle } from 'lucide-react';
 import type { MemoryDetail, RelatedMemoryBrief } from '../types';
 import { evolutionStatusLabel } from '../labels';
@@ -60,7 +61,7 @@ function TimelineRow({
   );
 }
 
-export const MemoryHistory: React.FC<Props> = ({ detail, onNavigate }) => {
+const MemoryHistoryImpl: React.FC<Props> = ({ detail, onNavigate }) => {
   const evolution = detail.summary.evolution;
   const inbound = detail.inbound_relations.filter((r) => r.edge_id !== detail.summary.edge_id);
   const outbound = detail.outbound_relations.filter((r) => r.edge_id !== detail.summary.edge_id);
@@ -107,3 +108,5 @@ export const MemoryHistory: React.FC<Props> = ({ detail, onNavigate }) => {
     </section>
   );
 };
+
+export const MemoryHistory = memo(MemoryHistoryImpl);

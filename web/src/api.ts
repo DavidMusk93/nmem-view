@@ -71,7 +71,24 @@ export const api = {
     if (opts.offset) params.set('offset', String(opts.offset));
     return requestJson<MemoryListResponse>(`/api/memories?${params.toString()}`);
   },
-  memoryDetail: (id: string) => requestJson<MemoryDetail>(`/api/memories/${encodeURIComponent(id)}`),
+  /**
+   * Memory bodies are immutable and served with an ETag derived from their
+   * canonical digest; passing the cached digest turns an unchanged body into a
+   * 304 and `null`, so background revalidation never re-renders the article.
+   */
+  memoryDetail: async (id: string, ifNoneMatch?: string): Promise<MemoryDetail | null> => {
+    const res = await fetch(withBase(`/api/memories/${encodeURIComponent(id)}`), {
+      credentials: 'same-origin',
+      headers: ifNoneMatch ? { 'If-None-Match': `"${ifNoneMatch}"` } : undefined,
+    });
+    if (res.status === 304) return null;
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return (await res.json()) as MemoryDetail;
+  },
   memoryGraph: (id: string, depth = 2) =>
     requestJson<MemoryGraphResponse>(`/api/memories/${encodeURIComponent(id)}/graph?depth=${depth}`),
   listShares: (id: string) =>

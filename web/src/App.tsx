@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   ChevronLeft,
   AlertCircle,
   ArrowRight,
@@ -124,11 +123,28 @@ const AuthenticatedApp: React.FC = () => {
   const [shareOpen, setShareOpen] = useState(false);
 
   const [sseConnected, setSseConnected] = useState(false);
+  const [pendingChanges, setPendingChanges] = useState(0);
+  const [freshList, setFreshList] = useState(true);
+  const [activeSection, setActiveSection] = useState('');
+  const progressRef = useRef<HTMLDivElement | null>(null);
   const swipeStartX = useRef<number | null>(null);
   const mainPaneRef = useRef<HTMLElement | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
-  const [liveToast, setLiveToast] = useState<string | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
+
+  // Selecting a memory crossfades the article where the browser supports view
+  // transitions; otherwise it is an instant swap (no flash, no re-animation of
+  // the whole page).
+  const selectMemory = useCallback((id: string | null) => {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    };
+    if (!reduced && typeof doc.startViewTransition === 'function') {
+      doc.startViewTransition(() => setSelectedId(id));
+    } else {
+      setSelectedId(id);
+    }
+  }, []);
 
   const checkAuth = useCallback(async () => {
     try {
@@ -195,6 +211,9 @@ const AuthenticatedApp: React.FC = () => {
       setStoreGen(memRes.store_generation);
       setHasMore(memRes.items.length < memRes.total);
       setSelectedId((prev) => prev ?? memRes.items[0]?.edge_id ?? null);
+      // entrance animation runs once per load, never on background refresh
+      setFreshList(true);
+      window.setTimeout(() => setFreshList(false), 420);
     } catch (err) {
       if ((err as { status?: number })?.status === 401) {
         setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
@@ -246,19 +265,28 @@ const AuthenticatedApp: React.FC = () => {
   }, [loadMore]);
 
   const loadDetailAndGraph = useCallback(
-    async (id: string, depth: number) => {
+    async (id: string, depth: number, opts?: { silent?: boolean }) => {
       if (!auth?.authenticated) return;
       const cachedDetail = memoryCache.get(id);
       const cachedGraph = graphCache.get(`${id}|${depth}`);
       if (cachedDetail) setDetail(cachedDetail);
       if (cachedGraph) setGraph(cachedGraph);
-      if (!cachedDetail) setDetailLoading(true);
+      if (!cachedDetail && !opts?.silent) setDetailLoading(true);
       try {
-        const [d, g] = await Promise.all([api.memoryDetail(id), api.memoryGraph(id, depth)]);
-        memoryCache.set(id, d);
-        graphCache.set(`${id}|${depth}`, g);
-        setDetail(d);
-        setGraph(g);
+        const [d, g] = await Promise.all([
+          api.memoryDetail(id, cachedDetail?.canonical_digest),
+          api.memoryGraph(id, depth),
+        ]);
+        // `null` means 304: the memory is unchanged and the article must not
+        // re-render (this is what used to flash on every trigger burst).
+        if (d) {
+          memoryCache.set(id, d);
+          setDetail(d);
+        }
+        if (g) {
+          graphCache.set(`${id}|${depth}`, g);
+          setGraph(g);
+        }
       } catch {
         if (!cachedDetail) {
           setDetail(null);
@@ -283,6 +311,40 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [selectedId, graphDepth, auth?.authenticated, loadDetailAndGraph]);
 
+  // Reading progress + active outline entry, driven by rAF and written straight
+  // to the DOM so scrolling never re-renders the article.
+  useEffect(() => {
+    const pane = mainPaneRef.current;
+    if (!pane || !detail) return;
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      const max = pane.scrollHeight - pane.clientHeight;
+      const ratio = max > 0 ? Math.min(1, Math.max(0, pane.scrollTop / max)) : 0;
+      if (progressRef.current) {
+        progressRef.current.style.transform = `scaleX(${ratio})`;
+      }
+      const sections = Array.from(
+        pane.querySelectorAll<HTMLElement>('.detail-markdown-panel section[id]'),
+      );
+      const line = pane.getBoundingClientRect().top + 140;
+      let current = '';
+      for (const section of sections) {
+        if (section.getBoundingClientRect().top <= line) current = section.id;
+      }
+      setActiveSection((prev) => (prev === current ? prev : current));
+    };
+    const onScroll = () => {
+      if (raf === 0) raf = requestAnimationFrame(measure);
+    };
+    pane.addEventListener('scroll', onScroll, { passive: true });
+    measure();
+    return () => {
+      pane.removeEventListener('scroll', onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [detail]);
+
   // Stable refs so EventSource stays open across selection/filter changes (nmem SSE best practice)
   const latestHandlersRef = useRef({
     loadFirstPage,
@@ -305,14 +367,24 @@ const AuthenticatedApp: React.FC = () => {
       if (resyncTimer) window.clearTimeout(resyncTimer);
       resyncTimer = window.setTimeout(() => {
         resyncTimer = null;
-        clearVolatileCaches();
         const { loadFirstPage: reloadList, loadDetailAndGraph: reloadDetail, selectedId: curId, graphDepth: curDepth } =
           latestHandlersRef.current;
-        void reloadList();
-        if (curId) {
-          void reloadDetail(curId, curDepth);
+        const listScrolled =
+          (document.querySelector('.memory-list') as HTMLElement | null)?.scrollTop ?? 0;
+        const paneScrolled = mainPaneRef.current?.scrollTop ?? 0;
+        // Do not reorder the list under the pointer or reset the article the
+        // reader is in the middle of: surface a refresh affordance instead.
+        if (listScrolled > 8 || paneScrolled > 160) {
+          setPendingChanges((n) => n + 1);
+        } else {
+          clearVolatileCaches();
+          void reloadList();
         }
-      }, 280);
+        if (curId) {
+          // ETag revalidation keeps this free when nothing changed.
+          void reloadDetail(curId, curDepth, { silent: true });
+        }
+      }, 400);
     };
 
     const es = new EventSource(withBase('/api/events'));
@@ -330,9 +402,7 @@ const AuthenticatedApp: React.FC = () => {
     es.addEventListener('change', (ev) => {
       try {
         const data = JSON.parse((ev as MessageEvent).data) as ChangeEvent;
-        setLiveToast(`检测到变更：${data.table_name} (${data.op}) · 代际 #${data.store_generation}`);
-        if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-        toastTimerRef.current = window.setTimeout(() => setLiveToast(null), 3500);
+        void data;
         scheduleRefresh();
       } catch {
         // ignore parse error
@@ -375,7 +445,27 @@ const AuthenticatedApp: React.FC = () => {
   const hasRail = Boolean(detail && (isWide ? railContent || showGraph : showGraph || railContent));
 
   if (!auth) {
-    return <div className="shared-state">正在连接 nmem-view...</div>;
+    return (
+      <div className="app-shell skeleton-shell" aria-busy="true" aria-live="polite">
+        <aside className="sidebar skeleton-sidebar">
+          <div className="skel skel-brand" />
+          <div className="skel skel-search" />
+          <div className="skel skel-row" />
+          <div className="skel skel-row" />
+          <div className="skel skel-row" />
+          <div className="skel skel-card" />
+          <div className="skel skel-card" />
+          <div className="skel skel-card" />
+        </aside>
+        <main className="main-pane skeleton-main">
+          <div className="skel skel-title" />
+          <div className="skel skel-meta" />
+          <div className="skel skel-para" />
+          <div className="skel skel-para short" />
+          <div className="skel skel-block" />
+        </main>
+      </div>
+    );
   }
 
   if (auth.auth_enabled && !auth.authenticated) {
@@ -384,11 +474,24 @@ const AuthenticatedApp: React.FC = () => {
 
   return (
     <div className={`app-shell ${selectedId ? 'reader-open' : ''}`}>
-      {liveToast && (
-        <div className="live-toast">
-          <Activity size={14} />
-          <span>{liveToast}</span>
-        </div>
+      <div className="reading-progress" aria-hidden>
+        <div className="reading-progress-bar" ref={progressRef} />
+      </div>
+
+      {pendingChanges > 0 && (
+        <button
+          type="button"
+          className="pending-pill"
+          onClick={() => {
+            setPendingChanges(0);
+            clearVolatileCaches();
+            void loadFirstPage();
+            if (selectedId) void loadDetailAndGraph(selectedId, graphDepth);
+          }}
+        >
+          <RefreshCw size={13} />
+          {pendingChanges} 条新变更 · 点击刷新
+        </button>
       )}
 
       <aside className="sidebar">
@@ -561,7 +664,7 @@ const AuthenticatedApp: React.FC = () => {
           </button>
         </div>
 
-        <div className="memory-list">
+        <div className={`memory-list ${freshList ? 'fresh' : ''}`}>
           {memories.length === 0 ? (
             <div className="empty-list">没有匹配的记忆</div>
           ) : (
@@ -572,7 +675,7 @@ const AuthenticatedApp: React.FC = () => {
                   key={mem.edge_id}
                   type="button"
                   className={`memory-card ${isSelected ? 'selected' : ''} status-${mem.evolution.status}`}
-                  onClick={() => setSelectedId(mem.edge_id)}
+                  onClick={() => selectMemory(mem.edge_id)}
                 >
                   <div className="memory-card-top">
                     <span className={`evo-dot status-${mem.evolution.status}`} />
@@ -642,7 +745,7 @@ const AuthenticatedApp: React.FC = () => {
           if (start === null || window.innerWidth > 980) return;
           const delta = (event.changedTouches[0]?.clientX ?? start) - start;
           // swipe right from the edge = "back to the list" on phones
-          if (delta > 72) setSelectedId(null);
+          if (delta > 72) selectMemory(null);
         }}
       >
         {detailLoading && !detail ? (
@@ -671,7 +774,7 @@ const AuthenticatedApp: React.FC = () => {
                       key={r.edge_id}
                       type="button"
                       className="evo-jump-btn"
-                      onClick={() => setSelectedId(r.edge_id)}
+                      onClick={() => selectMemory(r.edge_id)}
                     >
                       <span>{r.relation_type}</span>
                       <ArrowRight size={12} />
@@ -692,7 +795,7 @@ const AuthenticatedApp: React.FC = () => {
                       key={r.edge_id}
                       type="button"
                       className="evo-jump-btn"
-                      onClick={() => setSelectedId(r.edge_id)}
+                      onClick={() => selectMemory(r.edge_id)}
                     >
                       <span>{r.relation_type}</span>
                       <ArrowRight size={12} />
@@ -733,7 +836,7 @@ const AuthenticatedApp: React.FC = () => {
                   <button
                     type="button"
                     className="mobile-back"
-                    onClick={() => setSelectedId(null)}
+                    onClick={() => selectMemory(null)}
                     aria-label="返回列表"
                   >
                     <ChevronLeft size={16} />
@@ -798,7 +901,7 @@ const AuthenticatedApp: React.FC = () => {
             <section className="detail-markdown-panel">
               <RichMarkdown
                 content={detail.content}
-                onNavigateMemory={(id) => setSelectedId(id)}
+                onNavigateMemory={selectMemory}
                 externalToc={isWide}
                 onToc={setToc}
               />
@@ -813,7 +916,7 @@ const AuthenticatedApp: React.FC = () => {
                     <a
                       key={item.id}
                       href={`#${item.id}`}
-                      className={`rail-link accent-${item.accent}`}
+                      className={`rail-link accent-${item.accent} ${activeSection === item.id ? 'current' : ''}`}
                       onClick={(event) => {
                         event.preventDefault();
                         document
@@ -848,7 +951,7 @@ const AuthenticatedApp: React.FC = () => {
               )}
 
               {hasRail && (
-                <MemoryHistory detail={detail} onNavigate={(id) => setSelectedId(id)} />
+                <MemoryHistory detail={detail} onNavigate={selectMemory} />
               )}
 
               {showGraph && graph && (
@@ -857,7 +960,7 @@ const AuthenticatedApp: React.FC = () => {
                     graph={graph}
                     depth={graphDepth}
                     onDepthChange={setGraphDepth}
-                    onSelectMemory={(id) => setSelectedId(id)}
+                    onSelectMemory={selectMemory}
                   />
                 </section>
               )}

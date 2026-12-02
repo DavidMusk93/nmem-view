@@ -360,7 +360,7 @@ export interface TocEntry {
   accent: string;
 }
 
-export const RichMarkdown: React.FC<{
+const RichMarkdownImpl: React.FC<{
   content: string;
   onNavigateMemory?: (id: string) => void;
   /** Render the outline outside the component (wide-screen rail) and report it. */
@@ -561,7 +561,11 @@ export const RichMarkdown: React.FC<{
                       {sec.theme.badge}
                     </span>
                   </button>
-                  {!isCollapsed && <div className="md-section-body">{renderBody()}</div>}
+                  <div className={`md-section-collapse ${isCollapsed ? 'collapsed' : ''}`}>
+                    <div className="md-section-collapse-inner">
+                      <div className="md-section-body">{renderBody()}</div>
+                    </div>
+                  </div>
                 </section>
               );
             })}
@@ -585,3 +589,9 @@ export const RichMarkdown: React.FC<{
     </div>
   );
 };
+
+// The article is the most expensive subtree on the page (markdown parse, KaTeX,
+// highlighted code, interactive tables). Without memoisation every unrelated
+// state change (SSE toast, list counters, loading flags) re-rendered it and made
+// the page flicker. Props are value-stable, so a shallow compare is enough.
+export const RichMarkdown = React.memo(RichMarkdownImpl);

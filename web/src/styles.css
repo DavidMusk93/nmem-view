@@ -3102,3 +3102,240 @@ body {
 .memory-card {
   flex: 0 0 auto;
 }
+
+/* ==========================================================================
+   Interaction pass: less flashing, more feedback
+   --------------------------------------------------------------------------
+   Everything below removes repaint triggers that made scrolling and live
+   updates jitter, and adds the transitions the app was missing.
+   ========================================================================== */
+
+/* 1. Cheap compositing: no permanent layer for every card, no live blur behind
+      a scrolling list (the blur forced a full-list repaint on every frame). */
+.memory-card {
+  will-change: auto;
+}
+
+.sidebar {
+  background: var(--bg-elev);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 2. Scrolling is only smooth when the user asks for it (outline jumps). */
+.main-pane {
+  scroll-behavior: auto;
+}
+
+/* 3. Article swap: crossfade via view transitions, no per-element re-animation */
+.detail-main {
+  view-transition-name: nv-article;
+}
+
+::view-transition-old(nv-article) {
+  animation: nv-fade-out 0.12s ease both;
+}
+
+::view-transition-new(nv-article) {
+  animation: nv-fade-in 0.2s ease both;
+}
+
+@keyframes nv-fade-out {
+  to {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes nv-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* the entrance animation moves to the article container only */
+.detail-hero,
+.detail-markdown-panel {
+  animation: none;
+}
+
+.detail-rail > * {
+  animation: nv-fade-in 0.24s ease both;
+}
+
+/* 4. List entrance plays once per load, not on every re-render */
+.memory-list > .memory-card {
+  animation: none;
+}
+
+.memory-list.fresh > .memory-card {
+  animation: nv-fade-in 0.22s ease both;
+}
+
+.memory-list.fresh > .memory-card:nth-child(1) { animation-delay: 0.005s; }
+.memory-list.fresh > .memory-card:nth-child(2) { animation-delay: 0.012s; }
+.memory-list.fresh > .memory-card:nth-child(3) { animation-delay: 0.02s; }
+.memory-list.fresh > .memory-card:nth-child(4) { animation-delay: 0.028s; }
+.memory-list.fresh > .memory-card:nth-child(5) { animation-delay: 0.036s; }
+.memory-list.fresh > .memory-card:nth-child(6) { animation-delay: 0.044s; }
+.memory-list.fresh > .memory-card:nth-child(n + 7) { animation-delay: 0.05s; }
+
+/* 5. Section collapse/expand is animated instead of jumping */
+.md-section-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.22s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.md-section-collapse.collapsed {
+  grid-template-rows: 0fr;
+}
+
+.md-section-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.md-section-chevron {
+  transition: transform 0.2s ease, color 0.16s ease;
+}
+
+.md-section-header:hover .md-section-chevron {
+  color: var(--text);
+}
+
+.md-section-header:hover .md-section-title h2 {
+  color: var(--primary);
+}
+
+/* 6. Reading progress + live-change affordance */
+.reading-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 60;
+  pointer-events: none;
+  background: transparent;
+}
+
+.reading-progress-bar {
+  height: 100%;
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  background: linear-gradient(90deg, var(--primary), color-mix(in srgb, var(--primary) 30%, transparent));
+  opacity: 0.85;
+  transition: transform 0.08s linear;
+}
+
+.pending-pill {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 61;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 40%, transparent);
+  background: color-mix(in srgb, var(--primary) 14%, var(--bg-elev));
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  animation: nv-fade-in 0.2s ease both;
+}
+
+.pending-pill:hover {
+  background: color-mix(in srgb, var(--primary) 22%, var(--bg-elev));
+}
+
+/* 7. Active outline entry */
+.rail-link.current {
+  color: var(--text);
+  padding-left: 16px;
+}
+
+.rail-link.current::before {
+  opacity: 0.85;
+  background: var(--primary);
+}
+
+.rail-link {
+  transition: color 0.16s ease, padding-left 0.16s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md-section-collapse {
+    transition: none;
+  }
+
+  .reading-progress-bar {
+    transition: none;
+  }
+}
+
+/* A scrollbar appearing/disappearing used to shift the whole column. */
+.memory-list,
+.main-pane,
+.detail-rail {
+  scrollbar-gutter: stable;
+}
+
+/* Collapsing a section must not leave a stray border behind */
+.md-section-collapse.collapsed .md-section-body {
+  border-top-color: transparent;
+}
+
+/* --- First-paint skeleton (no centred "connecting..." flash) -------------- */
+.skeleton-shell {
+  grid-template-columns: clamp(300px, 22vw, 420px) minmax(0, 1fr);
+}
+
+.skeleton-sidebar {
+  padding: 14px 12px;
+  gap: 10px;
+  display: flex;
+  flex-direction: column;
+}
+
+.skeleton-main {
+  padding: 26px clamp(20px, 3vw, 44px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.skel {
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--text) 6%, transparent),
+    color-mix(in srgb, var(--text) 12%, transparent),
+    color-mix(in srgb, var(--text) 6%, transparent)
+  );
+  background-size: 200% 100%;
+  animation: nv-shimmer 1.4s ease-in-out infinite;
+}
+
+.skel-brand { height: 22px; width: 45%; }
+.skel-search { height: 30px; }
+.skel-row { height: 18px; }
+.skel-card { height: 78px; margin-top: 4px; }
+.skel-title { height: 30px; width: 60%; }
+.skel-meta { height: 12px; width: 42%; }
+.skel-para { height: 14px; }
+.skel-para.short { width: 72%; }
+.skel-block { height: 220px; margin-top: 6px; }
+
+@keyframes nv-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skel { animation: none; }
+}
