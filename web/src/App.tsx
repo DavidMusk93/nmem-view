@@ -124,6 +124,7 @@ const AuthenticatedApp: React.FC = () => {
 
   const [sseConnected, setSseConnected] = useState(false);
   const [pendingChanges, setPendingChanges] = useState(0);
+  const pendingTimerRef = useRef<number | null>(null);
   const [freshList, setFreshList] = useState(true);
   const [activeSection, setActiveSection] = useState('');
   const progressRef = useRef<HTMLDivElement | null>(null);
@@ -311,37 +312,45 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [selectedId, graphDepth, auth?.authenticated, loadDetailAndGraph]);
 
-  // Reading progress + active outline entry, driven by rAF and written straight
-  // to the DOM so scrolling never re-renders the article.
+  // Reading progress is written straight to the DOM (no re-render per frame);
+  // the active outline entry is driven by an IntersectionObserver on the
+  // reading line instead of scanning every section on each scroll event.
   useEffect(() => {
     const pane = mainPaneRef.current;
     if (!pane || !detail) return;
     let raf = 0;
-    const measure = () => {
+    const paintProgress = () => {
       raf = 0;
       const max = pane.scrollHeight - pane.clientHeight;
       const ratio = max > 0 ? Math.min(1, Math.max(0, pane.scrollTop / max)) : 0;
-      if (progressRef.current) {
-        progressRef.current.style.transform = `scaleX(${ratio})`;
-      }
-      const sections = Array.from(
-        pane.querySelectorAll<HTMLElement>('.detail-markdown-panel section[id]'),
-      );
-      const line = pane.getBoundingClientRect().top + 140;
-      let current = '';
-      for (const section of sections) {
-        if (section.getBoundingClientRect().top <= line) current = section.id;
-      }
-      setActiveSection((prev) => (prev === current ? prev : current));
+      if (progressRef.current) progressRef.current.style.transform = `scaleX(${ratio})`;
     };
     const onScroll = () => {
-      if (raf === 0) raf = requestAnimationFrame(measure);
+      if (raf === 0) raf = requestAnimationFrame(paintProgress);
     };
     pane.addEventListener('scroll', onScroll, { passive: true });
-    measure();
+    paintProgress();
+
+    const sections = Array.from(
+      pane.querySelectorAll<HTMLElement>('.detail-markdown-panel section[id]'),
+    );
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setActiveSection((prev) => (prev === entry.target.id ? prev : entry.target.id));
+          }
+        }
+      },
+      // a thin band just under the top edge: whichever section crosses it wins
+      { root: pane, rootMargin: '-96px 0px -78% 0px', threshold: 0 },
+    );
+    sections.forEach((section) => observer.observe(section));
+
     return () => {
       pane.removeEventListener('scroll', onScroll);
       if (raf) cancelAnimationFrame(raf);
+      observer.disconnect();
     };
   }, [detail]);
 
@@ -375,7 +384,10 @@ const AuthenticatedApp: React.FC = () => {
         // Do not reorder the list under the pointer or reset the article the
         // reader is in the middle of: surface a refresh affordance instead.
         if (listScrolled > 8 || paneScrolled > 160) {
-          setPendingChanges((n) => n + 1);
+          // coalesce a burst into one counter; it fades out when the burst stops
+          setPendingChanges((n) => Math.min(n + 1, 99));
+          if (pendingTimerRef.current) window.clearTimeout(pendingTimerRef.current);
+          pendingTimerRef.current = window.setTimeout(() => setPendingChanges(0), 30000);
         } else {
           clearVolatileCaches();
           void reloadList();
@@ -484,13 +496,16 @@ const AuthenticatedApp: React.FC = () => {
           className="pending-pill"
           onClick={() => {
             setPendingChanges(0);
+            if (pendingTimerRef.current) window.clearTimeout(pendingTimerRef.current);
             clearVolatileCaches();
+            const list = document.querySelector('.memory-list') as HTMLElement | null;
+            list?.scrollTo({ top: 0 });
             void loadFirstPage();
             if (selectedId) void loadDetailAndGraph(selectedId, graphDepth);
           }}
         >
           <RefreshCw size={13} />
-          {pendingChanges} 条新变更 · 点击刷新
+          {pendingChanges >= 99 ? '99+' : pendingChanges} 条新变更 · 点击刷新
         </button>
       )}
 
@@ -665,7 +680,18 @@ const AuthenticatedApp: React.FC = () => {
         </div>
 
         <div className={`memory-list ${freshList ? 'fresh' : ''}`}>
-          {memories.length === 0 ? (
+          {memories.length === 0 && listLoading ? (
+            <div className="card-skeletons" aria-busy="true">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div className="memory-card-skel" key={i}>
+                  <div className="skel skel-line w40" />
+                  <div className="skel skel-line w92" />
+                  <div className="skel skel-line w80" />
+                  <div className="skel skel-line w30" />
+                </div>
+              ))}
+            </div>
+          ) : memories.length === 0 ? (
             <div className="empty-list">没有匹配的记忆</div>
           ) : (
             memories.map((mem) => {
@@ -719,7 +745,19 @@ const AuthenticatedApp: React.FC = () => {
           )}
           {memories.length > 0 && hasMore && (
             <div ref={listSentinelRef} className="list-sentinel">
-              {loadingMore ? '正在加载更多…' : '向下滚动加载更多'}
+              {loadingMore ? (
+                <div className="card-skeletons" aria-busy="true">
+                  {Array.from({ length: 2 }).map((_, i) => (
+                    <div className="memory-card-skel" key={i}>
+                      <div className="skel skel-line w40" />
+                      <div className="skel skel-line w92" />
+                      <div className="skel skel-line w70" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                '向下滚动加载更多'
+              )}
             </div>
           )}
           {memories.length > 0 && !hasMore && totalMemories > PAGE_SIZE && (

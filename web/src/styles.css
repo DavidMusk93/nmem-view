@@ -3339,3 +3339,64 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .skel { animation: none; }
 }
+
+/* ==========================================================================
+   Round 3: render skipping for long lists, card skeletons, share-page motion
+   ========================================================================== */
+
+/* Poor-man's virtualisation: the browser skips layout/paint for cards far
+   outside the scrollport while keeping a stable scrollbar via the intrinsic
+   size hint. No measuring code, no windowing bugs. */
+.memory-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 118px;
+}
+
+/* Card skeletons while a page loads */
+.card-skeletons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 2px 8px;
+}
+
+.memory-card-skel {
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.skel-line {
+  height: 10px;
+  border-radius: 5px;
+}
+
+.skel-line.w92 { width: 92%; }
+.skel-line.w80 { width: 80%; }
+.skel-line.w70 { width: 70%; }
+.skel-line.w40 { width: 40%; height: 8px; }
+.skel-line.w30 { width: 30%; height: 8px; }
+
+.list-sentinel .card-skeletons {
+  padding: 0;
+}
+
+/* Share page: same skeleton language + a soft entrance */
+.shared-main-enter {
+  animation: nv-fade-in 0.24s ease both;
+}
+
+.shared-main .skel-title { height: 30px; width: 62%; }
+.shared-main .skel-meta { height: 12px; width: 38%; }
+.shared-main .skel-para { height: 14px; }
+.shared-main .skel-para.short { width: 70%; }
+.shared-main .skel-block { height: 240px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .shared-main-enter {
+    animation: none;
+  }
+}

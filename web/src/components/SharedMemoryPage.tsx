@@ -59,7 +59,22 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
   }, [payload]);
 
   if (loading) {
-    return <div className="shared-state">正在加载只读分享记忆...</div>;
+    return (
+      <div className="shared-page" aria-busy="true">
+        <header className="shared-banner">
+          <div className="shared-banner-left">
+            <span className="brand-pill">nmem-view · 只读分享</span>
+          </div>
+        </header>
+        <main className="shared-main shared-main-enter">
+          <div className="skel skel-title" />
+          <div className="skel skel-meta" />
+          <div className="skel skel-para" />
+          <div className="skel skel-para short" />
+          <div className="skel skel-block" />
+        </main>
+      </div>
+    );
   }
 
   if (error || !payload) {
@@ -98,7 +113,7 @@ export const SharedMemoryPage: React.FC<{ token: string }> = ({ token }) => {
         </div>
       </header>
 
-      <main className="shared-main">
+      <main className="shared-main shared-main-enter">
         <div className="detail-hero">
           <div className="detail-badges">
             <span className={`evo-pill status-${memory.summary.evolution.status}`}>
