@@ -264,7 +264,11 @@ const AuthenticatedApp: React.FC = () => {
       setTotalMemories(memRes.total);
       setStoreGen(memRes.store_generation);
       setHasMore(memRes.items.length < memRes.total);
-      setSelectedId((prev) => prev ?? memRes.items[0]?.edge_id ?? null);
+      // On phones the reader is a sheet: land on the list (like Mail on iOS)
+      // instead of sliding a message in before the user asked for one.
+      if (window.innerWidth > 980) {
+        setSelectedId((prev) => prev ?? memRes.items[0]?.edge_id ?? null);
+      }
       // entrance animation runs once per load, never on background refresh
       setFreshList(true);
       window.setTimeout(() => setFreshList(false), 420);
