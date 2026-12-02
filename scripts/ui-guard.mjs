@@ -145,10 +145,17 @@ try {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const pane = document.querySelector('.main-pane');
     const cards = Array.from(document.querySelectorAll('.memory-card'));
-    // switch to a known card first so the "back" target is deterministic
-    const origin = cards.find((c) => c.classList.contains('selected')) ?? cards[0];
-    origin?.click();
-    await wait(700);
+    // Find an article tall enough for a meaningful scroll assertion; recent
+    // memories can be short and the selected card is not a stable fixture.
+    let origin;
+    for (const card of cards.slice(0, 12)) {
+      card.click();
+      await wait(350);
+      if (pane.scrollHeight - pane.clientHeight > 700) {
+        origin = card;
+        break;
+      }
+    }
     pane.scrollTo({ top: 900 });
     await wait(400);
     const saved = Math.round(pane.scrollTop);
