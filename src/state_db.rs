@@ -7,6 +7,16 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub const DEFAULT_SESSION_RENEW_THROTTLE_MS: i64 = 5 * 60 * 1000;
+
+/// Result of validating a session cookie.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SessionTouch {
+    pub valid: bool,
+    /// Activity was recorded and the client should get a refreshed cookie.
+    pub renewed: bool,
+}
+
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -108,10 +118,20 @@ impl StateDb {
     }
 
     pub fn create_session(&self, ttl_hours: u64) -> Result<String> {
+        self.create_session_with_idle(ttl_hours, None)
+    }
+
+    /// Create a session whose own `expires_at` may be shorter than the absolute
+    /// cap (an idle window), so a browser that goes away cannot keep it alive.
+    pub fn create_session_with_idle(&self, ttl_hours: u64, idle_ms: Option<i64>) -> Result<String> {
         let token = generate_random_token(32);
         let token_hash = sha256_hex(token.as_bytes());
         let now = unix_ms_now();
-        let expires = now + (ttl_hours.clamp(1, 24 * 365) as i64) * 3_600_000;
+        let absolute = now + (ttl_hours.clamp(1, 24 * 365) as i64) * 3_600_000;
+        let expires = match idle_ms {
+            Some(idle) if idle > 0 => absolute.min(now + idle),
+            _ => absolute,
+        };
         let conn = self.connect()?;
         conn.execute(
             "INSERT INTO sessions(token_hash, created_at_unix_ms, expires_at_unix_ms, last_seen_unix_ms)
@@ -123,34 +143,71 @@ impl StateDb {
         Ok(token)
     }
 
-    pub fn validate_session(&self, token: &str) -> Result<bool> {
+    /// Validate a session against both the idle window and the absolute cap.
+    ///
+    /// Activity extends `last_seen`, so an operator who keeps using the UI stays
+    /// signed in; an idle session dies after `idle_ms`. The absolute cap keeps a
+    /// sliding session from living forever. Writes are throttled to once per
+    /// `SESSION_RENEW_THROTTLE_MS` so a busy client does not write on every call.
+    pub fn touch_session(
+        &self,
+        token: &str,
+        idle_ms: i64,
+        absolute_hours: u64,
+    ) -> Result<SessionTouch> {
+        self.touch_session_throttled(token, idle_ms, absolute_hours, DEFAULT_SESSION_RENEW_THROTTLE_MS)
+    }
+
+    pub fn touch_session_throttled(
+        &self,
+        token: &str,
+        idle_ms: i64,
+        absolute_hours: u64,
+        renew_throttle_ms: i64,
+    ) -> Result<SessionTouch> {
         if token.trim().is_empty() {
-            return Ok(false);
+            return Ok(SessionTouch::default());
         }
         let token_hash = sha256_hex(token.as_bytes());
         let now = unix_ms_now();
         let conn = self.connect()?;
-        let expires: Option<i64> = conn
+        let row: Option<(i64, i64, i64)> = conn
             .query_row(
-                "SELECT expires_at_unix_ms FROM sessions WHERE token_hash = ?1",
+                "SELECT expires_at_unix_ms, last_seen_unix_ms, created_at_unix_ms
+                 FROM sessions WHERE token_hash = ?1",
                 [&token_hash],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        match expires {
-            Some(exp) if exp > now => {
-                let _ = conn.execute(
-                    "UPDATE sessions SET last_seen_unix_ms = ?2 WHERE token_hash = ?1",
-                    params![token_hash, now],
-                );
-                Ok(true)
-            }
-            Some(_) => {
-                let _ = conn.execute("DELETE FROM sessions WHERE token_hash = ?1", [&token_hash]);
-                Ok(false)
-            }
-            None => Ok(false),
+
+        let Some((expires_at, last_seen, created_at)) = row else {
+            return Ok(SessionTouch::default());
+        };
+        let absolute_cap =
+            created_at + (absolute_hours.clamp(1, 24 * 365) as i64) * 3_600_000;
+
+        if now >= expires_at || now >= absolute_cap || now - last_seen > idle_ms {
+            let _ = conn.execute("DELETE FROM sessions WHERE token_hash = ?1", [&token_hash]);
+            return Ok(SessionTouch::default());
         }
+
+        let stale_for = now - last_seen;
+        let renew = stale_for >= renew_throttle_ms.max(0);
+        if renew {
+            let _ = conn.execute(
+                "UPDATE sessions SET last_seen_unix_ms = ?2, expires_at_unix_ms = MIN(expires_at_unix_ms, ?3)
+                 WHERE token_hash = ?1",
+                params![token_hash, now, absolute_cap],
+            );
+        }
+        Ok(SessionTouch {
+            valid: true,
+            renewed: renew,
+        })
+    }
+
+    pub fn validate_session(&self, token: &str) -> Result<bool> {
+        Ok(self.touch_session(token, i64::MAX, 24 * 365)?.valid)
     }
 
     pub fn delete_session(&self, token: &str) -> Result<()> {

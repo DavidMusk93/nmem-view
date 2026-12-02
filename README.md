@@ -79,10 +79,64 @@ NMEM_VIEW_LISTEN=127.0.0.1:8787 \
 | `NMEM_VIEW_TOTP_SECRET` | — | Base32 TOTP secret |
 | `NMEM_VIEW_TOTP_SECRET_FILE` | — | File containing Base32 TOTP secret |
 | `NMEM_VIEW_DISABLE_AUTH` | `false` | Disable TOTP login (local development only) |
-| `NMEM_VIEW_SESSION_TTL_HOURS` | `168` | Session cookie lifetime in hours |
+| `NMEM_VIEW_SESSION_TTL_HOURS` | `168` | Absolute session cap in hours (a sliding session still dies eventually) |
+| `NMEM_VIEW_SESSION_IDLE_MINUTES` | `60` | Idle timeout: activity renews the session, inactivity expires it |
+| `NMEM_VIEW_SESSION_RENEW_SECS` | `300` | Minimum gap between sliding cookie refreshes |
+| `NMEM_VIEW_UPGRADE_DIR` | — | Directory an external agent stages `MANIFEST` + binary in |
+| `NMEM_VIEW_UPGRADE_TOKEN` | — | Bearer token for `POST /api/admin/upgrade` |
+| `NMEM_VIEW_UPGRADE_POLL_SECS` | `60` | How often the service looks for a staged upgrade (`0` disables) |
 | `NMEM_VIEW_SECURE_COOKIE` | `false` | Set `Secure` attribute on session cookie (enable behind HTTPS) |
 | `NMEM_VIEW_PUBLIC_URL` | — | Public base URL prefix for generated share links |
 | `NMEM_VIEW_POLL_MS` | `1000` | Fallback change-detection poll interval in ms |
+
+## Sessions
+
+Login is TOTP, but the cookie follows an idle-session model rather than a fixed
+lifetime:
+
+| Rule | Behaviour |
+| --- | --- |
+| Idle timeout | 60 minutes (`NMEM_VIEW_SESSION_IDLE_MINUTES`); an idle tab is expired server-side and the browser drops the cookie (`Max-Age` = the idle window) |
+| Sliding renewal | any authenticated request records activity and, at most once per `NMEM_VIEW_SESSION_RENEW_SECS`, re-issues the cookie so an active operator is never forced to re-enter TOTP |
+| Absolute cap | `NMEM_VIEW_SESSION_TTL_HOURS` (default 168h) bounds a session that never goes idle |
+| Logout | clears the cookie and deletes the session row; the renewal middleware never fires on the logout path |
+
+## Self-upgrade
+
+The service can be updated without shell access: an agent stages an artifact and
+the service verifies and installs it, then exits so the service manager restarts
+the new binary.
+
+```bash
+# 1. stage (on the host): MANIFEST + binary in the upgrade dir
+cat > /var/lib/nmem-view/upgrade/MANIFEST <<EOF
+version=$(git rev-parse --short HEAD)
+sha256=$(sha256sum nmem-view-new | cut -d' ' -f1)
+binary=nmem-view-new
+EOF
+
+# 2a. pull the trigger over HTTP (agent-facing)
+curl -X POST -H "Authorization: Bearer $NMEM_VIEW_UPGRADE_TOKEN" \
+     https://memory.example.com/nmem-view/api/admin/upgrade
+
+# 2b. or let the service notice it by itself (poller, every NMEM_VIEW_UPGRADE_POLL_SECS)
+#     or apply from a shell:
+nmem-view upgrade --dir /var/lib/nmem-view/upgrade --check
+nmem-view upgrade --dir /var/lib/nmem-view/upgrade
+```
+
+Safety properties: the staged binary must match the manifest `sha256` (a mismatch
+aborts before anything is touched), the manifest `binary` must be a plain file
+name (no traversal), the new file is written next to the target, `fsync`ed,
+re-verified and swapped with a single `rename`, and the staging area is consumed
+so a restart loop cannot re-apply the same artifact. `GET /api/admin/upgrade`
+reports the running version and any pending artifact; `/api/health` carries
+`version`.
+
+The unit must be able to write the binary it runs: this deployment keeps it in
+`/var/lib/nmem-view/bin/nmem-view` (owned by the service user) with
+`/usr/local/bin/nmem-view` as a symlink, and uses `Restart=always` so the
+post-upgrade `exit(0)` restarts the new build.
 
 ## Performance
 
@@ -90,17 +144,25 @@ Measured on a 4.7k-memory / 300 MB `nmem-edge` store (d2, 2026-12-01):
 
 | Request | Before | After |
 | --- | --- | --- |
-| `GET /api/memories?limit=30` | 13.0 s | 0.11 s |
+| `GET /api/memories?limit=30` | 13.0 s | 0.048 s |
 | `GET /api/memories?q=<3+ chars>` (BM25) | 19 s (LIKE) | 0.03 s |
 | `GET /api/memories?q=<2 chars>` (LIKE fallback) | 17 s | 0.23 s |
 | `GET /api/memories/:id` | 6.2 s | 0.02 s |
 | `GET /api/memories/:id/graph?depth=3` | 6.2 s | 0.02 s |
 
-The wins come from three changes: paging and counting in SQL instead of materialising
+Static assets are served with `Cache-Control: public, max-age=31536000, immutable`
+(content-hashed file names), so the ~830 KB SPA bundle is fetched once instead of
+on every visit; `index.html` stays `no-cache`. API responses are gzipped (a
+30-memory page is 38.7 KB → 10.9 KB) and memory bodies get an `ETag`, so a repeat
+read costs one 304.
+
+The wins come from four changes: paging and counting in SQL instead of materialising
 every memory per request, loading labels/relations/public ids only for the rows on the
 requested page (walking the relationship graph breadth-first instead of building a global
 index), and resolving `remote_aliases` in bulk instead of with a correlated subquery per
-row. `cargo run --release --example sqlprobe -- <store.sqlite3> "<sql>"` runs SQL or
+row; and an expression index (`nmem_view_order_idx`) removes the temp B-tree sort
+that the list ordering used to build on every request (23 ms → under 1 ms on a
+4.7k store). `cargo run --release --example sqlprobe -- <store.sqlite3> "<sql>"` runs SQL or
 `EXPLAIN QUERY PLAN` against an edge store with the bundled modern SQLite (the distro
 `sqlite3` cannot parse STRICT schemas).
 

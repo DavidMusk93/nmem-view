@@ -6,11 +6,51 @@ use nmem_view::demo::seed_demo_db;
 use nmem_view::edge_db::{ChangeEvent, EdgeDb};
 use nmem_view::server::{build_router, AppState};
 use nmem_view::state_db::StateDb;
+use nmem_view::upgrade::{self, UpgradeRuntime};
 use nmem_view::watcher::spawn_db_watcher;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
+
+/// Poll the upgrade directory and install a staged artifact without any HTTP
+/// call, then exit so the service manager restarts the new binary.
+fn spawn_upgrade_watcher(dir: std::path::PathBuf, target: std::path::PathBuf, poll_secs: u64) {
+    if poll_secs == 0 {
+        tracing::info!("upgrade watcher disabled (NMEM_VIEW_UPGRADE_POLL_SECS=0)");
+        return;
+    }
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(poll_secs));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let dir = dir.clone();
+            let target = target.clone();
+            let applied = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
+                let Some(pending) = upgrade::read_pending(&dir)? else {
+                    return Ok(None);
+                };
+                Ok(Some(upgrade::apply(&pending, &target)?))
+            })
+            .await;
+            match applied {
+                Ok(Ok(Some(version))) => {
+                    tracing::warn!(
+                        from = upgrade::installed_version(),
+                        to = %version,
+                        "staged upgrade installed; exiting so the service manager restarts it"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    std::process::exit(0);
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => tracing::warn!(error = %err, "staged upgrade rejected"),
+                Err(err) => tracing::warn!(error = %err, "upgrade watcher task failed"),
+            }
+        }
+    });
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -56,6 +96,33 @@ async fn main() -> Result<()> {
             println!("Seeded demo nmem-edge database at {}", db.display());
             Ok(())
         }
+        Command::Upgrade {
+            dir,
+            binary,
+            check,
+        } => {
+            let Some(pending) = upgrade::read_pending(&dir)? else {
+                println!("no upgrade staged in {}", dir.display());
+                return Ok(());
+            };
+            if check {
+                println!(
+                    "staged version {} (sha256 {}) at {}",
+                    pending.version,
+                    pending.sha256,
+                    pending.binary.display()
+                );
+                return Ok(());
+            }
+            let target = binary.unwrap_or(upgrade::running_exe()?);
+            let version = upgrade::apply(&pending, &target)?;
+            println!(
+                "installed version {version} over {} (was {}); restart the service to activate",
+                target.display(),
+                upgrade::installed_version()
+            );
+            Ok(())
+        }
         Command::Serve(cfg) => {
             let totp_secret = cfg.resolve_totp_secret()?;
             if !cfg.disable_auth && totp_secret.is_none() {
@@ -72,15 +139,28 @@ async fn main() -> Result<()> {
             let (events_tx, _) = broadcast::channel::<ChangeEvent>(256);
             let _watcher_handle = spawn_db_watcher(edge_db.clone(), cfg.poll_ms, events_tx.clone());
 
+            let upgrade_runtime = UpgradeRuntime {
+                dir: cfg.upgrade_dir.clone(),
+                token: cfg.upgrade_token.clone(),
+                poll_seconds: cfg.upgrade_poll_secs,
+                target: upgrade::running_exe()?,
+            };
+            if let Some(dir) = cfg.upgrade_dir.as_ref() {
+                spawn_upgrade_watcher(dir.clone(), upgrade_runtime.target.clone(), cfg.upgrade_poll_secs);
+            }
+
             let app_state = AppState {
                 edge_db,
                 state_db,
                 totp_secret,
                 session_ttl_hours: cfg.session_ttl_hours,
+                session_idle_minutes: cfg.session_idle_minutes,
+                session_renew_secs: cfg.session_renew_secs,
                 secure_cookie: cfg.secure_cookie,
                 public_url: cfg.public_url,
                 events_tx,
                 failed_logins: Arc::new(Mutex::new(VecDeque::new())),
+                upgrade: upgrade_runtime,
             };
 
             let app = build_router(app_state, &cfg.base_path);
@@ -90,6 +170,10 @@ async fn main() -> Result<()> {
                 db = %cfg.db_path.display(),
                 auth_enabled = !cfg.disable_auth,
                 base_path = %nmem_view::server::normalize_base_path(&cfg.base_path),
+                version = upgrade::installed_version(),
+                session_idle_minutes = cfg.session_idle_minutes,
+                session_absolute_hours = cfg.session_ttl_hours,
+                upgrade_dir = ?cfg.upgrade_dir,
                 "nmem-view listening"
             );
             axum::serve(listener, app).await?;

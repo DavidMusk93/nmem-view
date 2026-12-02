@@ -1,6 +1,7 @@
 use crate::auth::verify_totp;
 use crate::edge_db::{unix_ms_now, ChangeEvent, EdgeDb, MemoryListQuery};
 use crate::state_db::{ShareConsumeOutcome, ShareLinkRecord, StateDb};
+use crate::upgrade::{self, UpgradeRuntime};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -34,10 +35,15 @@ pub struct AppState {
     pub state_db: StateDb,
     pub totp_secret: Option<String>,
     pub session_ttl_hours: u64,
+    /// Idle window: activity renews the session, inactivity expires it.
+    pub session_idle_minutes: u64,
+    /// Minimum gap between cookie refreshes while active.
+    pub session_renew_secs: u64,
     pub secure_cookie: bool,
     pub public_url: Option<String>,
     pub events_tx: broadcast::Sender<ChangeEvent>,
     pub failed_logins: Arc<Mutex<VecDeque<Instant>>>,
+    pub upgrade: UpgradeRuntime,
 }
 
 impl AppState {
@@ -66,7 +72,31 @@ impl AppState {
         let Some(token) = self.extract_session_token(headers) else {
             return false;
         };
-        self.state_db.validate_session(&token).unwrap_or(false)
+        self.state_db
+            .touch_session_throttled(
+                &token,
+                self.session_idle_ms(),
+                self.session_ttl_hours,
+                self.session_renew_ms(),
+            )
+            .map(|touch| touch.valid)
+            .unwrap_or(false)
+    }
+
+    fn session_renew_ms(&self) -> i64 {
+        (self.session_renew_secs as i64) * 1000
+    }
+
+    fn session_idle_ms(&self) -> i64 {
+        (self.session_idle_minutes.clamp(1, 24 * 365) as i64) * 60_000
+    }
+
+    fn session_cookie(&self, token: &str) -> String {
+        let max_age = self.session_idle_minutes.clamp(1, 24 * 365) * 60;
+        let secure_attr = if self.secure_cookie { "; Secure" } else { "" };
+        format!(
+            "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure_attr}"
+        )
     }
 
     fn check_login_rate_limit(&self) -> bool {
@@ -118,11 +148,57 @@ pub fn build_router(state: AppState, base_path: &str) -> Router {
 
     // Keep SSE route outside CompressionLayer so proxies & browsers receive
     // unbuffered chunks immediately without gzip flush stalls.
+    let renewal_state = state.clone();
     Router::new()
+        .route(
+            &mount("/api/admin/upgrade"),
+            get(upgrade_status).post(upgrade_apply),
+        )
         .route(&mount("/api/events"), get(sse_events))
         .merge(compressed)
+        .layer(axum::middleware::from_fn_with_state(
+            renewal_state,
+            renew_session_cookie,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Sliding session: every authenticated request records activity, and when the
+/// throttle window has passed the client gets a refreshed cookie so an active
+/// operator never sees a re-login. Idle sessions are dropped by the state DB.
+async fn renew_session_cookie(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let skip = req.uri().path().ends_with("/api/auth/logout");
+    let token = if skip {
+        None
+    } else {
+        state.extract_session_token(req.headers())
+    };
+    let touch = token.as_deref().and_then(|t| {
+        state
+            .state_db
+            .touch_session_throttled(
+                t,
+                state.session_idle_ms(),
+                state.session_ttl_hours,
+                state.session_renew_ms(),
+            )
+            .ok()
+    });
+
+    let mut resp = next.run(req).await;
+    if let (Some(token), Some(touch)) = (token.as_deref(), touch) {
+        if touch.renewed {
+            if let Ok(value) = HeaderValue::from_str(&state.session_cookie(token)) {
+                resp.headers_mut().append(header::SET_COOKIE, value);
+            }
+        }
+    }
+    resp
 }
 
 fn require_auth(
@@ -159,6 +235,11 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
         "event_seq": seq,
         "store_generation": store_gen,
         "auth_enabled": state.auth_enabled(),
+        "version": upgrade::installed_version(),
+        "session_idle_minutes": state.session_idle_minutes,
+        "session_renew_seconds": state.session_renew_secs,
+        "session_absolute_hours": state.session_ttl_hours,
+        "upgrade_watching": state.upgrade.dir.is_some(),
     }))
 }
 
@@ -216,16 +297,16 @@ async fn auth_login(
 
     let token = state
         .state_db
-        .create_session(state.session_ttl_hours)
+        .create_session_with_idle(state.session_ttl_hours, Some(state.session_idle_ms()))
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let max_age = state.session_ttl_hours * 3600;
-    let secure_attr = if state.secure_cookie { "; Secure" } else { "" };
-    let cookie = format!(
-        "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure_attr}"
-    );
+    let cookie = state.session_cookie(&token);
 
-    let mut resp = Json(serde_json::json!({ "authenticated": true })).into_response();
+    let mut resp = Json(serde_json::json!({
+        "authenticated": true,
+        "idle_timeout_minutes": state.session_idle_minutes,
+    }))
+    .into_response();
     resp.headers_mut()
         .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
     Ok(resp)
@@ -652,6 +733,101 @@ async fn sse_events(
     Ok(resp)
 }
 
+/// `POST /api/admin/upgrade` and `GET /api/admin/upgrade` accept either the
+/// upgrade bearer token (for an external agent that has no TOTP) or a logged-in
+/// session.
+fn authorize_upgrade(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    let Some(expected) = state.upgrade.token.as_deref().filter(|t| !t.is_empty()) else {
+        return Err(api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "upgrade endpoint disabled: NMEM_VIEW_UPGRADE_TOKEN is not set",
+        ));
+    };
+    if let Some(bearer) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    {
+        use subtle::ConstantTimeEq;
+        let provided = bearer.trim().as_bytes();
+        let wanted = expected.as_bytes();
+        if provided.len() == wanted.len() && bool::from(provided.ct_eq(wanted)) {
+            return Ok(());
+        }
+    }
+    if state.is_authenticated(headers) {
+        return Ok(());
+    }
+    Err(api_err(
+        StatusCode::UNAUTHORIZED,
+        "upgrade requires `Authorization: Bearer <NMEM_VIEW_UPGRADE_TOKEN>` or a session",
+    ))
+}
+
+async fn upgrade_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    authorize_upgrade(&state, &headers)?;
+    let dir = state.upgrade.dir.clone();
+    let poll = state.upgrade.poll_seconds;
+    let status = tokio::task::spawn_blocking(move || {
+        upgrade::status_blocking(dir.as_deref(), poll)
+    })
+    .await
+    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(status).into_response())
+}
+
+async fn upgrade_apply(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    authorize_upgrade(&state, &headers)?;
+    let Some(dir) = state.upgrade.dir.clone() else {
+        return Err(api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no upgrade directory configured (NMEM_VIEW_UPGRADE_DIR)",
+        ));
+    };
+    let target = state.upgrade.target.clone();
+
+    let pending = tokio::task::spawn_blocking(move || upgrade::read_pending(&dir))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?
+        .ok_or_else(|| api_err(StatusCode::CONFLICT, "no upgrade staged (MANIFEST missing)"))?;
+
+    let staged_version = pending.version.clone();
+    let applied = tokio::task::spawn_blocking(move || upgrade::apply(&pending, &target))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    tracing::warn!(
+        from = upgrade::installed_version(),
+        to = %applied,
+        "staged upgrade installed; exiting so the service manager restarts it"
+    );
+    // Let the response flush before the process goes away.
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        std::process::exit(0);
+    });
+
+    Ok(Json(serde_json::json!({
+        "upgraded": true,
+        "from": upgrade::installed_version(),
+        "to": applied,
+        "staged_version": staged_version,
+        "restarting": true,
+    }))
+    .into_response())
+}
+
 async fn serve_spa(uri: Uri, Extension(base): Extension<String>) -> Response {
     let Some(rest) = uri.path().strip_prefix(base.as_str()) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
@@ -660,21 +836,35 @@ async fn serve_spa(uri: Uri, Extension(base): Extension<String>) -> Response {
     if !raw_path.is_empty() && !raw_path.starts_with("api/") {
         if let Some(file) = WebAssets::get(raw_path) {
             let mime = mime_guess::from_path(raw_path).first_or_octet_stream();
-            return (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, mime.as_ref())],
-                file.data,
-            )
+            let mut resp = (StatusCode::OK, [(header::CONTENT_TYPE, mime.as_ref())], file.data)
                 .into_response();
+            // vite emits content-hashed file names under assets/, so they can be
+            // cached forever; anything else must revalidate.
+            let cache_control = if raw_path.starts_with("assets/") {
+                "public, max-age=31536000, immutable"
+            } else {
+                "public, max-age=300, must-revalidate"
+            };
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
+            return resp;
         }
     }
     match WebAssets::get("index.html") {
-        Some(index) => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            index.data,
-        )
-            .into_response(),
+        Some(index) => {
+            let mut resp = (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                index.data,
+            )
+                .into_response();
+            // index.html names the current bundle: always revalidate.
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache"),
+            );
+            resp
+        }
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
             "frontend bundle not built; run `npm run build` in web/",

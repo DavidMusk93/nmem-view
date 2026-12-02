@@ -188,6 +188,17 @@ impl EdgeDb {
                 }
             }
             if db.triggers_installed {
+                match db.install_order_index() {
+                    Ok(true) => tracing::info!(
+                        path = %db.path.display(),
+                        "installed nmem-view list ordering index"
+                    ),
+                    Ok(false) => {}
+                    Err(err) => tracing::warn!(
+                        error = %err,
+                        "could not install list ordering index (list stays correct but sorts in memory)"
+                    ),
+                }
                 match db.install_search() {
                     Ok(backfilled) => {
                         db.search_installed = true;
@@ -329,6 +340,27 @@ impl EdgeDb {
             ",
         )?;
         Ok(())
+    }
+
+    /// Expression index for the list ordering. Without it every page request
+    /// builds a temp B-tree over all memories (measured 23ms of a 120ms request
+    /// on a 4.7k store); with it the page query is under a millisecond. The index
+    /// is additive and idempotent — nmem-edge rows are never modified.
+    fn install_order_index(&self) -> Result<bool> {
+        let conn = self.connect_rw()?;
+        let existing: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'nmem_view_order_idx')",
+            [],
+            |r| r.get(0),
+        )?;
+        if existing {
+            return Ok(false);
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS nmem_view_order_idx
+             ON canonical_objects(COALESCE(recorded_at_unix_ms, created_at_unix_ms) DESC, edge_id DESC)",
+        )?;
+        Ok(true)
     }
 
     /// Build the side-car FTS5 index used for BM25 ranked search. The index is

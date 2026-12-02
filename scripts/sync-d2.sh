@@ -33,7 +33,7 @@ ssh "$host" "set -e
   cd ..
   cargo test 2>&1 | grep -E 'test result:' | tail -2
   cargo clippy --all-targets -- -D warnings 2>&1 | grep -E '^error' || true
-  cargo build --release 2>&1 | tail -1
+  NMEM_VIEW_BUILD_VERSION=\$(git rev-parse --short HEAD) cargo build --release 2>&1 | tail -1
   install -o root -g root -m 0755 target/release/nmem-view /usr/local/bin/nmem-view
   systemctl restart $unit
 "

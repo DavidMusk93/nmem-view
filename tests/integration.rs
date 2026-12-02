@@ -42,10 +42,18 @@ fn setup_test_app_with_base(
         state_db,
         totp_secret: auth_secret,
         session_ttl_hours: 24,
+        session_idle_minutes: 60,
+        session_renew_secs: 300,
         secure_cookie: false,
         public_url: Some("https://view.example.test".to_string()),
         events_tx,
         failed_logins: Arc::new(Mutex::new(VecDeque::new())),
+        upgrade: nmem_view::upgrade::UpgradeRuntime {
+            dir: None,
+            token: None,
+            poll_seconds: 0,
+            target: std::path::PathBuf::from("/tmp/nmem-view-test-binary"),
+        },
     };
     let router = build_router(app_state, base_path);
     (dir, router, edge_db, edge_path)
@@ -328,4 +336,118 @@ async fn sub_path_deployment_routes_under_prefix_only() {
         .await
         .unwrap();
     assert_eq!(unprefixed.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn idle_session_expires_and_activity_renews_it() {
+    use nmem_view::edge_db::unix_ms_now;
+    use nmem_view::state_db::StateDb;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("state.sqlite3");
+    let state_db = StateDb::open(&db_path).unwrap();
+    let idle_ms = 30 * 60 * 1000i64; // 30 minute idle window
+
+    let token = state_db.create_session_with_idle(24, Some(idle_ms)).unwrap();
+    let first = state_db.touch_session(&token, idle_ms, 24).unwrap();
+    assert!(first.valid, "brand new session must be valid");
+    assert!(!first.renewed, "a just-created session needs no cookie refresh");
+
+    // Activity 10 minutes later is inside the idle window but past the renewal
+    // throttle (5 minutes), so the client must get a refreshed cookie.
+    let boot = |last_seen: i64, expires_at: i64| {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE sessions SET last_seen_unix_ms = ?1, expires_at_unix_ms = ?2",
+            rusqlite::params![last_seen, expires_at],
+        )
+        .unwrap();
+    };
+    boot(unix_ms_now() - 10 * 60 * 1000, unix_ms_now() + 60 * 60 * 1000);
+    let renewed = state_db.touch_session(&token, idle_ms, 24).unwrap();
+    assert!(renewed.valid, "active session stays valid");
+    assert!(renewed.renewed, "activity should refresh the cookie");
+
+    // Idle past the window: rejected, and the row is dropped.
+    boot(unix_ms_now() - idle_ms - 500, unix_ms_now() + 60 * 60 * 1000);
+    assert!(
+        !state_db.touch_session(&token, idle_ms, 24).unwrap().valid,
+        "idle session must be rejected"
+    );
+    let remaining: i64 = rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, 0, "expired session row must be deleted");
+
+    // Absolute cap still applies to a continuously active session.
+    let capped = state_db.create_session_with_idle(24, Some(idle_ms)).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let created = unix_ms_now() - 25 * 60 * 60 * 1000;
+        conn.execute(
+            "UPDATE sessions SET created_at_unix_ms = ?1, last_seen_unix_ms = ?2, expires_at_unix_ms = ?3 WHERE token_hash = ?4",
+            rusqlite::params![created, unix_ms_now(), unix_ms_now() + 60 * 60 * 1000, {
+                use sha2::{Digest, Sha256};
+                Sha256::digest(capped.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()
+            }],
+        )
+        .unwrap();
+    }
+    assert!(
+        !state_db.touch_session(&capped, idle_ms, 24).unwrap().valid,
+        "absolute session cap must win over activity"
+    );
+}
+#[test]
+fn upgrade_manifest_is_verified_before_replacing_the_binary() {
+    use nmem_view::upgrade;
+
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("nmem-view");
+    std::fs::write(&target, b"old-binary").unwrap();
+
+    let staged = dir.path().join("nmem-view-abc");
+    std::fs::write(&staged, b"new-binary").unwrap();
+    let digest: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(b"new-binary")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let manifest = dir.path().join("MANIFEST");
+    std::fs::write(
+        &manifest,
+        format!("version=abc\nsha256={digest}\nbinary=nmem-view-abc\n"),
+    )
+    .unwrap();
+
+    let pending = upgrade::read_pending(dir.path()).unwrap().unwrap();
+    assert_eq!(pending.version, "abc");
+    upgrade::apply(&pending, &target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new-binary");
+    assert!(
+        !manifest.exists(),
+        "a successful upgrade must consume the staging area"
+    );
+
+    // tampered artifact is rejected and the installed binary is untouched
+    std::fs::write(&staged, b"evil-binary").unwrap();
+    std::fs::write(
+        &manifest,
+        format!("version=abc\nsha256={digest}\nbinary=nmem-view-abc\n"),
+    )
+    .unwrap();
+    let pending = upgrade::read_pending(dir.path()).unwrap().unwrap();
+    assert!(upgrade::apply(&pending, &target).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"new-binary");
+
+    // path traversal in the manifest is refused
+    std::fs::write(
+        &manifest,
+        format!("version=abc\nsha256={digest}\nbinary=../evil\n"),
+    )
+    .unwrap();
+    assert!(upgrade::read_pending(dir.path()).is_err());
 }

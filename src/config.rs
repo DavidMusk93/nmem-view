@@ -28,6 +28,18 @@ pub enum Command {
         #[arg(long)]
         write_secret_file: Option<PathBuf>,
     },
+    /// Install a staged upgrade (MANIFEST + binary) from a directory
+    Upgrade {
+        /// Directory holding MANIFEST and the staged binary
+        #[arg(long, env = "NMEM_VIEW_UPGRADE_DIR")]
+        dir: PathBuf,
+        /// Executable to replace (defaults to the running binary)
+        #[arg(long)]
+        binary: Option<PathBuf>,
+        /// Only verify and report the staged artifact
+        #[arg(long, default_value_t = false)]
+        check: bool,
+    },
     /// Seed a standalone demo nmem-edge SQLite database with rich nmem-lint memories
     SeedDemo {
         /// Destination SQLite database file path
@@ -78,9 +90,30 @@ pub struct ServeConfig {
     #[arg(long, env = "NMEM_VIEW_DISABLE_AUTH", default_value_t = false)]
     pub disable_auth: bool,
 
-    /// Session TTL in hours
+    /// Absolute session cap in hours (a sliding session still dies eventually)
     #[arg(long, env = "NMEM_VIEW_SESSION_TTL_HOURS", default_value_t = 168)]
     pub session_ttl_hours: u64,
+
+    /// Idle session timeout in minutes: activity extends the session, an idle
+    /// tab expires it and the browser drops the cookie
+    #[arg(long, env = "NMEM_VIEW_SESSION_IDLE_MINUTES", default_value_t = 60)]
+    pub session_idle_minutes: u64,
+
+    /// Minimum gap between session cookie refreshes (seconds)
+    #[arg(long, env = "NMEM_VIEW_SESSION_RENEW_SECS", default_value_t = 300)]
+    pub session_renew_secs: u64,
+
+    /// Directory where an external agent can stage an upgrade (MANIFEST + binary)
+    #[arg(long, env = "NMEM_VIEW_UPGRADE_DIR")]
+    pub upgrade_dir: Option<std::path::PathBuf>,
+
+    /// Bearer token required by POST /api/admin/upgrade
+    #[arg(long, env = "NMEM_VIEW_UPGRADE_TOKEN")]
+    pub upgrade_token: Option<String>,
+
+    /// How often to look for a staged upgrade (0 disables the watcher)
+    #[arg(long, env = "NMEM_VIEW_UPGRADE_POLL_SECS", default_value_t = 60)]
+    pub upgrade_poll_secs: u64,
 
     /// Set Secure flag on session cookies (enable when served behind HTTPS)
     #[arg(long, env = "NMEM_VIEW_SECURE_COOKIE", default_value_t = false)]
