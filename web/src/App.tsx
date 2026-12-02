@@ -392,6 +392,11 @@ const AuthenticatedApp: React.FC = () => {
   useEffect(() => {
     if (!selectedId || !auth?.authenticated) return;
     let active = true;
+    let lastInteraction = Date.now();
+    const noteInteraction = () => { lastInteraction = Date.now(); };
+    for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+      window.addEventListener(event, noteInteraction, { passive: true });
+    }
     setLiveRelations(null);
     setLiveRelationsFailed(false);
     const refresh = () => {
@@ -403,8 +408,16 @@ const AuthenticatedApp: React.FC = () => {
       });
     };
     refresh();
-    const timer = window.setInterval(refresh, 60_000);
-    return () => { active = false; window.clearInterval(timer); };
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastInteraction < 60_000) refresh();
+    }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+        window.removeEventListener(event, noteInteraction);
+      }
+    };
   }, [selectedId, auth?.authenticated]);
 
   // Record committed searches (not every keystroke).
