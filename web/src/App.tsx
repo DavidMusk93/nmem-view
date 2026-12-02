@@ -125,6 +125,10 @@ const AuthenticatedApp: React.FC = () => {
   const [sseConnected, setSseConnected] = useState(false);
   const [pendingChanges, setPendingChanges] = useState(0);
   const pendingTimerRef = useRef<number | null>(null);
+  const [arrivedIds, setArrivedIds] = useState<string[]>([]);
+  const arrivedTimerRef = useRef<number | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [freshList, setFreshList] = useState(true);
   const [activeSection, setActiveSection] = useState('');
   const progressRef = useRef<HTMLDivElement | null>(null);
@@ -224,6 +228,34 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [auth?.authenticated, selectedSpace, fetchPage, filterKey]);
 
+  // Refresh the first page *in place*: keep the DOM identity of memories the
+  // reader can already see, prepend what actually arrived, and highlight it for
+  // a few seconds instead of reordering the whole list.
+  const mergeFirstPage = useCallback(async () => {
+    if (!auth?.authenticated) return;
+    try {
+      const res = await fetchPage(0);
+      setTotalMemories(res.total);
+      setStoreGen(res.store_generation);
+      setHasMore(res.items.length < res.total);
+      const freshIds = new Set(res.items.map((m) => m.edge_id));
+      setMemories((prev) => {
+        const known = new Set(prev.map((m) => m.edge_id));
+        const arrived = res.items.filter((m) => !known.has(m.edge_id)).map((m) => m.edge_id);
+        if (arrived.length > 0) {
+          setArrivedIds(arrived);
+          if (arrivedTimerRef.current) window.clearTimeout(arrivedTimerRef.current);
+          arrivedTimerRef.current = window.setTimeout(() => setArrivedIds([]), 3200);
+        }
+        // keep already loaded pages beyond the refreshed window
+        const tail = prev.slice(PAGE_SIZE).filter((m) => !freshIds.has(m.edge_id));
+        return [...res.items, ...tail];
+      });
+    } catch {
+      // a failed refresh must not disturb the list
+    }
+  }, [auth?.authenticated, fetchPage, PAGE_SIZE]);
+
   const loadMore = useCallback(async () => {
     if (!auth?.authenticated || loadingMore || !hasMore) return;
     setLoadingMore(true);
@@ -264,6 +296,31 @@ const AuthenticatedApp: React.FC = () => {
     observer.observe(node);
     return () => observer.disconnect();
   }, [loadMore]);
+
+  // Prefetch the bodies the reader is about to ask for (hover with the mouse,
+  // or the neighbours of the current memory). Cached entries make the click
+  // instantaneous.
+  const prefetchTimers = useRef(new Map<string, number>());
+  const prefetchMemory = useCallback((id: string, depth: number) => {
+    if (!id || memoryCache.get(id)) return;
+    if (prefetchTimers.current.has(id)) return;
+    const timer = window.setTimeout(() => {
+      prefetchTimers.current.delete(id);
+      void api
+        .memoryDetail(id)
+        .then((d) => {
+          if (d) memoryCache.set(id, d);
+        })
+        .catch(() => {});
+      if (!graphCache.get(`${id}|${depth}`)) {
+        void api
+          .memoryGraph(id, depth)
+          .then((g) => graphCache.set(`${id}|${depth}`, g))
+          .catch(() => {});
+      }
+    }, 140);
+    prefetchTimers.current.set(id, timer);
+  }, []);
 
   const loadDetailAndGraph = useCallback(
     async (id: string, depth: number, opts?: { silent?: boolean }) => {
@@ -356,13 +413,13 @@ const AuthenticatedApp: React.FC = () => {
 
   // Stable refs so EventSource stays open across selection/filter changes (nmem SSE best practice)
   const latestHandlersRef = useRef({
-    loadFirstPage,
+    mergeFirstPage,
     loadDetailAndGraph,
     selectedId,
     graphDepth,
   });
   latestHandlersRef.current = {
-    loadFirstPage,
+    mergeFirstPage,
     loadDetailAndGraph,
     selectedId,
     graphDepth,
@@ -376,8 +433,12 @@ const AuthenticatedApp: React.FC = () => {
       if (resyncTimer) window.clearTimeout(resyncTimer);
       resyncTimer = window.setTimeout(() => {
         resyncTimer = null;
-        const { loadFirstPage: reloadList, loadDetailAndGraph: reloadDetail, selectedId: curId, graphDepth: curDepth } =
-          latestHandlersRef.current;
+        const {
+          mergeFirstPage: mergePage,
+          loadDetailAndGraph: reloadDetail,
+          selectedId: curId,
+          graphDepth: curDepth,
+        } = latestHandlersRef.current;
         const listScrolled =
           (document.querySelector('.memory-list') as HTMLElement | null)?.scrollTop ?? 0;
         const paneScrolled = mainPaneRef.current?.scrollTop ?? 0;
@@ -390,7 +451,7 @@ const AuthenticatedApp: React.FC = () => {
           pendingTimerRef.current = window.setTimeout(() => setPendingChanges(0), 30000);
         } else {
           clearVolatileCaches();
-          void reloadList();
+          void mergePage();
         }
         if (curId) {
           // ETag revalidation keeps this free when nothing changed.
@@ -426,6 +487,65 @@ const AuthenticatedApp: React.FC = () => {
       setSseConnected(false);
     };
   }, [auth?.authenticated]);
+
+  // Keyboard: j/k move through the list, / focuses search, [ ] collapse the next
+  // section, ? shows the shortcut sheet, Esc dismisses overlays.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+
+      if (event.key === 'Escape') {
+        setShowShortcuts(false);
+        if (typing) (target as HTMLElement)?.blur();
+        return;
+      }
+      if (typing) return;
+
+      if (event.key === '/') {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (event.key === '?') {
+        event.preventDefault();
+        setShowShortcuts((v) => !v);
+        return;
+      }
+      if (event.key === '[' || event.key === ']') {
+        event.preventDefault();
+        window.dispatchEvent(
+          new CustomEvent('nmem-view:section', {
+            detail: { action: event.key === '[' ? 'toggle-next' : 'expand-all' },
+          }),
+        );
+        return;
+      }
+      if (event.key === 'j' || event.key === 'k' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (memories.length === 0) return;
+        event.preventDefault();
+        const index = memories.findIndex((m) => m.edge_id === selectedId);
+        const delta = event.key === 'j' || event.key === 'ArrowDown' ? 1 : -1;
+        const next = memories[Math.min(memories.length - 1, Math.max(0, index + delta))];
+        if (next) {
+          selectMemory(next.edge_id);
+          prefetchMemory(next.edge_id, graphDepth);
+          // keep the active card in view without moving the article
+          requestAnimationFrame(() => {
+            document
+              .querySelector(`.memory-card[data-id="${next.edge_id}"]`)
+              ?.scrollIntoView({ block: 'nearest' });
+          });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [memories, selectedId, graphDepth, selectMemory, prefetchMemory]);
 
   const toggleTag = (label: string) => {
     setSelectedTags((prev) =>
@@ -547,6 +667,7 @@ const AuthenticatedApp: React.FC = () => {
           <div className="search-box">
             <Search size={14} />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
@@ -700,8 +821,11 @@ const AuthenticatedApp: React.FC = () => {
                 <button
                   key={mem.edge_id}
                   type="button"
-                  className={`memory-card ${isSelected ? 'selected' : ''} status-${mem.evolution.status}`}
+                  data-id={mem.edge_id}
+                  className={`memory-card ${isSelected ? 'selected' : ''} status-${mem.evolution.status} ${arrivedIds.includes(mem.edge_id) ? 'just-arrived' : ''}`}
                   onClick={() => selectMemory(mem.edge_id)}
+                  onMouseEnter={() => prefetchMemory(mem.edge_id, graphDepth)}
+                  onFocus={() => prefetchMemory(mem.edge_id, graphDepth)}
                 >
                   <div className="memory-card-top">
                     <span className={`evo-dot status-${mem.evolution.status}`} />
@@ -1006,6 +1130,24 @@ const AuthenticatedApp: React.FC = () => {
           </div>
         )}
       </main>
+
+      {showShortcuts && (
+        <div className="shortcut-backdrop" onClick={() => setShowShortcuts(false)}>
+          <div className="shortcut-card" onClick={(e) => e.stopPropagation()}>
+            <h3>键盘快捷键</h3>
+            <ul>
+              <li><kbd>j</kbd> / <kbd>↓</kbd> 下一条记忆</li>
+              <li><kbd>k</kbd> / <kbd>↑</kbd> 上一条记忆</li>
+              <li><kbd>/</kbd> 聚焦搜索</li>
+              <li><kbd>[</kbd> 折叠下一个小节</li>
+              <li><kbd>]</kbd> 展开全部小节</li>
+              <li><kbd>?</kbd> 显示/隐藏本面板</li>
+              <li><kbd>Esc</kbd> 关闭面板 / 退出输入框</li>
+            </ul>
+            <p>鼠标悬停列表项会预取正文；新到达的记忆会短暂高亮。</p>
+          </div>
+        </div>
+      )}
 
       {shareOpen && detail && (
         <ShareModal

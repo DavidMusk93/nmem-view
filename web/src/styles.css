@@ -3400,3 +3400,114 @@ body {
     animation: none;
   }
 }
+
+/* ==========================================================================
+   Round 4: arrival highlight, shortcut sheet, keyboard affordances
+   ========================================================================== */
+
+/* New memories prepended by a live update glow briefly instead of the whole
+   list re-rendering (the reader keeps its DOM identity). */
+.memory-card.just-arrived {
+  animation: nv-arrive 3s ease-out both;
+}
+
+@keyframes nv-arrive {
+  0% {
+    background: color-mix(in srgb, var(--primary) 18%, transparent);
+    transform: translateY(-4px);
+  }
+  12% {
+    background: color-mix(in srgb, var(--primary) 14%, transparent);
+    transform: none;
+  }
+  70% {
+    background: color-mix(in srgb, var(--primary) 8%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+.footer-hint {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.footer-hint:hover {
+  color: var(--text);
+}
+
+/* Shortcut sheet */
+.shortcut-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, #000 45%, transparent);
+  backdrop-filter: blur(3px);
+  animation: nv-fade-in 0.16s ease both;
+}
+
+.shortcut-card {
+  width: min(420px, calc(100vw - 32px));
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: var(--shadow);
+}
+
+.shortcut-card h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 620;
+}
+
+.shortcut-card ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.shortcut-card kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 6px;
+  margin-right: 4px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  font-family: ui-monospace, monospace;
+  font-size: 11.5px;
+  color: var(--text);
+  text-align: center;
+}
+
+.shortcut-card p {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--text-faint);
+  line-height: 1.55;
+}
+
+/* Fullscreen diagram had no keyboard hint before */
+.fullscreen-container::after {
+  content: 'Esc 退出 · +/- 缩放 · 双击图表全屏';
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 11.5px;
+  color: var(--text-faint);
+  pointer-events: none;
+}

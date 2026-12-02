@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Code2,
   Copy,
   Maximize2,
+  Download,
   Minimize2,
   Network,
   RotateCcw,
@@ -65,6 +66,7 @@ export const AsciiGraphRenderer: React.FC<{ content: string; sectionHint?: strin
   const [mode, setMode] = useState<'svg' | 'ascii'>('svg');
   const [selectedPillId, setSelectedPillId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -76,14 +78,51 @@ export const AsciiGraphRenderer: React.FC<{ content: string; sectionHint?: strin
     setTimeout(() => setCopied(false), 1800);
   };
 
+  // Export the rendered vector diagram as a standalone SVG file.
+  const exportSvg = () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const clone = svg.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', String(diagram.width));
+    clone.setAttribute('height', String(diagram.height));
+    const blob = new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n${clone.outerHTML}`], {
+      type: 'image/svg+xml;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `nmem-view-diagram-${Date.now()}.svg`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setFullscreen(false);
+      if (event.key === '+' || event.key === '=') setZoom((z) => Math.min(2.5, +(z + 0.15).toFixed(2)));
+      if (event.key === '-') setZoom((z) => Math.max(0.5, +(z - 0.15).toFixed(2)));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fullscreen]);
+
   const renderSvg = () => (
     <div className="ascii-svg-viewport">
       <svg
+        ref={svgRef}
         width={diagram.width * zoom}
         height={diagram.height * zoom}
         viewBox={`0 0 ${diagram.width} ${diagram.height}`}
         className="ascii-svg-canvas"
         onClick={() => setSelectedPillId(null)}
+        onDoubleClick={() => setFullscreen(true)}
+        onWheel={(event) => {
+          if (!event.ctrlKey && !event.metaKey) return;
+          event.preventDefault();
+          setZoom((z) => Math.min(2.5, Math.max(0.5, +(z - Math.sign(event.deltaY) * 0.12).toFixed(2))));
+        }}
       >
         {/* Closed +---+ boxes */}
         {diagram.boxes.map((box) => (
@@ -233,6 +272,9 @@ export const AsciiGraphRenderer: React.FC<{ content: string; sectionHint?: strin
               </button>
             </>
           )}
+          <button type="button" className="icon-btn-mini" title="导出 SVG" onClick={exportSvg}>
+            <Download size={13} />
+          </button>
           <button type="button" className="icon-btn-mini" title="复制原始 ASCII" onClick={handleCopy}>
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>

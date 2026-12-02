@@ -400,6 +400,36 @@ const RichMarkdownImpl: React.FC<{
 
   const tocItems = sections.filter((s) => s.heading !== null);
 
+  // Keyboard-driven section control ([ and ]): toggle the next section below the
+  // reading line, or expand everything.
+  useEffect(() => {
+    const onCommand = (event: Event) => {
+      const detail = (event as CustomEvent<{ action: 'toggle-next' | 'expand-all' }>).detail;
+      if (!detail) return;
+      if (detail.action === 'expand-all') {
+        setCollapsed({});
+        return;
+      }
+      const line = 120;
+      // Only sections with a collapsible body qualify (the conclusion callout is
+      // always open, and free-form blocks have no header).
+      const collapsible = sections.filter((section) => {
+        const el = document.getElementById(section.id);
+        return !!el && !!el.querySelector('.md-section-collapse');
+      });
+      const next =
+        collapsible.find((section) => {
+          const el = document.getElementById(section.id);
+          return el ? el.getBoundingClientRect().top >= line : false;
+        }) ?? collapsible[0];
+      if (next) {
+        setCollapsed((prev) => ({ ...prev, [next.id]: !prev[next.id] }));
+      }
+    };
+    window.addEventListener('nmem-view:section', onCommand);
+    return () => window.removeEventListener('nmem-view:section', onCommand);
+  }, [sections]);
+
   useEffect(() => {
     if (!onToc) return;
     onToc(
