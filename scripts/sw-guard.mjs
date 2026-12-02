@@ -8,7 +8,7 @@ if (!base) throw new Error('provide isolated instance URL');
 const browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, args: ['--no-sandbox'] });
 try {
   const page = await browser.newPage();
-  await page.goto(base, { waitUntil: 'networkidle2' });
+  await page.goto(`${base.replace(/\/$/, '')}/`, { waitUntil: 'networkidle2' });
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload({ waitUntil: 'networkidle2' });
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
