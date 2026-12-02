@@ -3028,3 +3028,23 @@ body {
     font-size: 14.5px;
   }
 }
+
+/* Separators must not dangle at the end of a wrapped row or line */
+.schema-pill:last-child::after,
+.profile-pill:last-child::after {
+  content: none;
+}
+
+@media (max-width: 720px) {
+  .detail-meta-row > span + span::before {
+    content: none;
+  }
+
+  .detail-meta-row {
+    gap: 4px 14px;
+  }
+
+  .detail-badges {
+    gap: 8px;
+  }
+}
