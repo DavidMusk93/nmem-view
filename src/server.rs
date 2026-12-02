@@ -142,6 +142,10 @@ pub fn build_router(state: AppState, base_path: &str) -> Router {
         .route(&mount("/api/memories/:id"), get(get_memory))
         .route(&mount("/api/memories/:id/graph"), get(get_memory_graph))
         .route(
+            &mount("/api/memories/:id/live-relations"),
+            get(get_live_relations),
+        )
+        .route(
             &mount("/api/memories/:id/shares"),
             get(list_memory_shares).post(create_memory_share),
         )
@@ -469,6 +473,54 @@ async fn get_memory(
         }
         None => Err(api_err(StatusCode::NOT_FOUND, "memory not found")),
     }
+}
+
+async fn get_live_relations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    require_auth(&state, &headers)?;
+    if std::env::var("NMEM_VIEW_LIVE_RELATIONS").as_deref() != Ok("true") {
+        return Ok(Json(
+            serde_json::json!({"source":"disabled", "relations": []}),
+        ));
+    }
+    let db = state.edge_db.clone();
+    let detail = tokio::task::spawn_blocking(move || db.get_memory(&id))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "memory not found"))?;
+    if detail.summary.space_id != "default" {
+        return Ok(Json(
+            serde_json::json!({"source":"disabled", "relations": []}),
+        ));
+    }
+    static LIVE_REQUESTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    let _permit = LIVE_REQUESTS
+        .get_or_init(|| tokio::sync::Semaphore::new(2))
+        .try_acquire()
+        .map_err(|_| api_err(StatusCode::SERVICE_UNAVAILABLE, "live relations busy"))?;
+    let relations = tokio::time::timeout(
+        Duration::from_secs(50),
+        crate::live_relations::fetch_owner_relations(
+            &detail.summary.public_id,
+            &detail.summary.space_id,
+        ),
+    )
+    .await
+    .map_err(|_| api_err(StatusCode::SERVICE_UNAVAILABLE, "live relations timed out"))?
+    .map_err(|error| {
+        tracing::warn!(%error, "live relationship lookup failed");
+        api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "live relations unavailable",
+        )
+    })?;
+    Ok(Json(
+        serde_json::json!({"source":"owner", "relations": relations}),
+    ))
 }
 
 #[derive(Deserialize)]

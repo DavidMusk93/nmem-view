@@ -146,6 +146,8 @@ const AuthenticatedApp: React.FC = () => {
   const [detail, setDetail] = useState<MemoryDetail | null>(null);
   const [graph, setGraph] = useState<MemoryGraphResponse | null>(null);
   const [graphDepth, setGraphDepth] = useState(2);
+  const [liveRelations, setLiveRelations] = useState<Awaited<ReturnType<typeof api.liveRelations>> | null>(null);
+  const [liveRelationsFailed, setLiveRelationsFailed] = useState(false);
   const [showGraph, setShowGraph] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -384,6 +386,26 @@ const AuthenticatedApp: React.FC = () => {
     }, 150);
     return () => clearTimeout(t);
   }, [loadFirstPage]);
+
+  // Live relations are a separate, bounded request: a slow owner must never
+  // hold the article open, and a selection change discards old results.
+  useEffect(() => {
+    if (!selectedId || !auth?.authenticated) return;
+    let active = true;
+    setLiveRelations(null);
+    setLiveRelationsFailed(false);
+    const refresh = () => {
+      if (document.hidden) return;
+      void api.liveRelations(selectedId).then((data) => {
+        if (active) { setLiveRelations(data); setLiveRelationsFailed(false); }
+      }).catch(() => {
+        if (active) { setLiveRelations(null); setLiveRelationsFailed(true); }
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [selectedId, auth?.authenticated]);
 
   // Record committed searches (not every keystroke).
   useEffect(() => {
@@ -851,7 +873,8 @@ const AuthenticatedApp: React.FC = () => {
       (toc.length > 2 ||
         detail.summary.labels.length > 0 ||
         detail.inbound_relations.length > 0 ||
-        detail.outbound_relations.length > 0),
+        detail.outbound_relations.length > 0 ||
+        (liveRelations?.relations.length ?? 0) > 0 || liveRelationsFailed),
   );
   const hasRail = Boolean(detail && (isWide ? railContent || showGraph : showGraph || railContent));
 
@@ -1472,6 +1495,19 @@ const AuthenticatedApp: React.FC = () => {
               {hasRail && (
                 <MemoryHistory detail={detail} onNavigate={selectMemory} />
               )}
+
+              {liveRelations && liveRelations.relations.length > 0 && (
+                <section className="rail-block live-relations">
+                  <div className="rail-title">实时关系 · 来自 owner（最多 200 条）</div>
+                  {liveRelations.relations.map((relation, index) => (
+                    <button type="button" className="rail-link" key={`${relation.target_id}-${relation.relation_type}-${index}`}
+                      onClick={() => selectMemory(relation.target_id)}>
+                      {relation.direction === 'in' ? '←' : '→'} {relation.relation_type} · {relation.target_title || relation.target_id}
+                    </button>
+                  ))}
+                </section>
+              )}
+              {liveRelationsFailed && <div className="rail-block">实时关系暂不可用 · 当前显示本地副本</div>}
 
               {showGraph && graph && (
                 <section className="detail-graph-panel">

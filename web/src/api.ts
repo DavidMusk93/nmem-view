@@ -91,6 +91,8 @@ export const api = {
   },
   memoryGraph: (id: string, depth = 2) =>
     requestJson<MemoryGraphResponse>(`/api/memories/${encodeURIComponent(id)}/graph?depth=${depth}`),
+  liveRelations: (id: string) =>
+    requestJson<{ source: 'owner' | 'disabled'; relations: { direction: 'in' | 'out'; relation_type: string; target_id: string; target_title: string }[] }>(`/api/memories/${encodeURIComponent(id)}/live-relations`),
   listShares: (id: string) =>
     requestJson<ShareLinkItem[]>(`/api/memories/${encodeURIComponent(id)}/shares`),
   createShare: (
