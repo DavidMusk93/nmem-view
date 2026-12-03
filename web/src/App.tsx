@@ -1540,12 +1540,25 @@ const AuthenticatedApp: React.FC = () => {
               {liveRelations && liveRelations.relations.length > 0 && (
                 <section className="rail-block live-relations">
                   <div className="rail-title">实时关系 · 来自 owner（最多 200 条）</div>
-                  {liveRelations.relations.map((relation, index) => (
-                    <button type="button" className="rail-link" key={`${relation.target_id}-${relation.relation_type}-${index}`}
-                      onClick={() => selectMemory(relation.target_id)}>
-                      {relation.direction === 'in' ? '←' : '→'} {relation.relation_type} · {relation.target_title || relation.target_id}
-                    </button>
-                  ))}
+                  {liveRelations.relations.map((relation, index) => {
+                    // Distinguish what the replica already knows from what only
+                    // owner has; the graph below can only show the former.
+                    const inReplica =
+                      detail.inbound_relations.some((r) => r.public_id === relation.target_id) ||
+                      detail.outbound_relations.some((r) => r.public_id === relation.target_id);
+                    return (
+                      <button
+                        type="button"
+                        className="rail-link"
+                        key={`${relation.target_id}-${relation.relation_type}-${index}`}
+                        onClick={() => selectMemory(relation.target_id)}
+                      >
+                        {relation.direction === 'in' ? '←' : '→'} {relation.relation_type} ·{' '}
+                        {relation.target_title || relation.target_id}
+                        {!inReplica && <span className="live-pending">未同步</span>}
+                      </button>
+                    );
+                  })}
                 </section>
               )}
               {liveRelationsFailed && <div className="rail-block">实时关系暂不可用 · 当前显示本地副本</div>}

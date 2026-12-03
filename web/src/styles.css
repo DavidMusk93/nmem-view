@@ -4269,3 +4269,15 @@ section.section-flash {
   background: color-mix(in srgb, var(--amber) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent);
 }
+
+/* A live owner link the replica has not received yet */
+.live-pending {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 16%, transparent);
+  vertical-align: middle;
+}

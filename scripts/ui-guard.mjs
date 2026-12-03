@@ -432,6 +432,15 @@ try {
   });
   await livePage.goto(`${base}/${memoryPath}`, { waitUntil: 'networkidle2', timeout: 30000 });
   await livePage.waitForSelector('.live-relations button', { timeout: 10000 });
+  const pending = await livePage.evaluate(() => ({
+    buttons: document.querySelectorAll('.live-relations button').length,
+    pending: document.querySelectorAll('.live-relations .live-pending').length,
+  }));
+  check(
+    'live links the replica has not received are marked 未同步',
+    pending.pending === pending.buttons,
+    `${pending.pending}/${pending.buttons} marked (fixture target does not exist locally)`,
+  );
   const live = await livePage.evaluate(() => {
     const button = document.querySelector('.live-relations button');
     button.scrollIntoView({ block: 'center' });
