@@ -107,6 +107,16 @@ try {
     freshness ? `${freshness.text}${freshness.stale ? ' (stale)' : ''}` : 'missing',
   );
 
+  // --- degraded replica is labelled (relations come from the replica) ----
+  const health = await (await fetch(`${base}/api/health`)).json();
+  const degraded = Boolean(health.edge_sync?.degraded);
+  const syncNote = await page.evaluate(() => document.querySelector('.rail-sync-note')?.textContent?.trim() ?? null);
+  check(
+    'a degraded replica is labelled where relations are shown',
+    degraded ? Boolean(syncNote) : true,
+    degraded ? `edge_sync degraded → ${syncNote ?? 'note missing'}` : 'edge_sync healthy or unreachable',
+  );
+
   // --- usage record (local only) ----------------------------------------
   const usage = await page.evaluate(async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
