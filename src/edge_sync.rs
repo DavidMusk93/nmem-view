@@ -21,8 +21,10 @@ pub struct EdgeSync {
     pub degraded: bool,
 }
 
-fn cache() -> &'static Mutex<Option<(Instant, Option<EdgeSync>)>> {
-    static CACHE: OnceLock<Mutex<Option<(Instant, Option<EdgeSync>)>>> = OnceLock::new();
+type CacheSlot = Option<(Instant, Option<EdgeSync>)>;
+
+fn cache() -> &'static Mutex<CacheSlot> {
+    static CACHE: OnceLock<Mutex<CacheSlot>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
