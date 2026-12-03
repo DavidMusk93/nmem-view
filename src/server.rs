@@ -270,6 +270,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
         "session_renew_seconds": state.session_renew_secs,
         "session_absolute_hours": state.session_ttl_hours,
         "upgrade_watching": state.upgrade.dir.is_some(),
+        "edge_sync": crate::edge_sync::status().await,
     }))
 }
 

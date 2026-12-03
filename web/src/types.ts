@@ -5,6 +5,22 @@ export interface AuthStatus {
   public_url: string | null;
 }
 
+export interface EdgeSyncStatus {
+  tailscale: string;
+  cloudflare: string;
+  lag_generations: number | null;
+  degraded: boolean;
+}
+
+export interface HealthStatus {
+  status: string;
+  store_generation: number;
+  newest_write_at_unix_ms: number | null;
+  version: string;
+  /** Absent or null when the local gateway cannot be reached at all. */
+  edge_sync?: EdgeSyncStatus | null;
+}
+
 export interface SpaceSummary {
   space_id: string;
   memory_count: number;

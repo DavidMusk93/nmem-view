@@ -4258,3 +4258,14 @@ section.section-flash {
 .freshness.stale::before {
   content: '⚠ ';
 }
+
+/* Local replica lag: relations come from the replica, so say when it lags */
+.rail-sync-note {
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 28%, transparent);
+}

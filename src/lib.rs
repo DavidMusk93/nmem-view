@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod demo;
 pub mod edge_db;
+pub mod edge_sync;
 pub mod live_relations;
 pub mod server;
 pub mod state_db;

@@ -1,5 +1,6 @@
 import type {
   AuthStatus,
+  HealthStatus,
   MemoryDetail,
   MemoryGraphResponse,
   MemoryListResponse,
@@ -39,6 +40,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  health: () => requestJson<HealthStatus>('/api/health'),
   authStatus: () => requestJson<AuthStatus>('/api/auth/status'),
   login: (code: string) =>
     requestJson<{ authenticated: boolean }>('/api/auth/login', {

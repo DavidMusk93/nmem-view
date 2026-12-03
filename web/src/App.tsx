@@ -23,6 +23,7 @@ import { stripBase, withBase } from './base';
 import { clearVolatileCaches, graphCache, listCache, memoryCache } from './cache';
 import type {
   AuthStatus,
+  EdgeSyncStatus,
   ChangeEvent,
   MemoryDetail,
   MemoryGraphResponse,
@@ -148,6 +149,7 @@ const AuthenticatedApp: React.FC = () => {
   const [graphDepth, setGraphDepth] = useState(2);
   const [liveRelations, setLiveRelations] = useState<Awaited<ReturnType<typeof api.liveRelations>> | null>(null);
   const [liveRelationsFailed, setLiveRelationsFailed] = useState(false);
+  const [edgeSync, setEdgeSync] = useState<EdgeSyncStatus | null>(null);
   const [showGraph, setShowGraph] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -419,6 +421,25 @@ const AuthenticatedApp: React.FC = () => {
       }
     };
   }, [selectedId, auth?.authenticated]);
+
+  // Surface a degraded upstream sync: the local graph is live-read from a
+  // replica, so an incomplete relation set must be labelled, not implied.
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    let active = true;
+    const check = () => {
+      void api
+        .health()
+        .then((h) => active && setEdgeSync(h.edge_sync ?? null))
+        .catch(() => active && setEdgeSync(null));
+    };
+    check();
+    const timer = window.setInterval(check, 5 * 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [auth?.authenticated]);
 
   // Record committed searches (not every keystroke).
   useEffect(() => {
@@ -887,7 +908,8 @@ const AuthenticatedApp: React.FC = () => {
         detail.summary.labels.length > 0 ||
         detail.inbound_relations.length > 0 ||
         detail.outbound_relations.length > 0 ||
-        (liveRelations?.relations.length ?? 0) > 0 || liveRelationsFailed),
+        (liveRelations?.relations.length ?? 0) > 0 || liveRelationsFailed ||
+        Boolean(edgeSync?.degraded)),
   );
   const hasRail = Boolean(detail && (isWide ? railContent || showGraph : showGraph || railContent));
 
@@ -1503,6 +1525,12 @@ const AuthenticatedApp: React.FC = () => {
                     </a>
                   ))}
                 </nav>
+              )}
+
+              {edgeSync?.degraded && (
+                <div className="rail-block rail-sync-note" title={`tailscale: ${edgeSync.tailscale} · cloudflare: ${edgeSync.cloudflare}`}>
+                  本地副本同步降级 · 关系可能不完整{liveRelations ? '（见上方实时关系）' : ''}
+                </div>
               )}
 
               {hasRail && (
