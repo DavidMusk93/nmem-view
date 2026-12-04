@@ -1529,7 +1529,7 @@ const AuthenticatedApp: React.FC = () => {
 
               {edgeSync?.degraded && (
                 <div className="rail-block rail-sync-note" title={`tailscale: ${edgeSync.tailscale} · cloudflare: ${edgeSync.cloudflare}`}>
-                  本地副本同步降级 · 关系可能不完整{liveRelations ? '（见上方实时关系）' : ''}
+                  本地副本同步降级 · 关系已按记忆修复，其他对象可能滞后
                 </div>
               )}
 
