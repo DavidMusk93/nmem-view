@@ -20,6 +20,16 @@ fn main() -> anyhow::Result<()> {
     if !writable {
         conn.pragma_update(None, "query_only", true)?;
     }
+    // Row and cell limits keep terminal output readable; an operator
+    // enumerating a schema needs both raised.
+    let max_rows: usize = std::env::var("NMEM_VIEW_PROBE_ROWS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    let cell_chars: usize = std::env::var("NMEM_VIEW_PROBE_CELL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60);
     let started = Instant::now();
     let mut stmt = conn.prepare(&sql)?;
     let cols = stmt.column_count();
@@ -27,7 +37,7 @@ fn main() -> anyhow::Result<()> {
     let mut n = 0usize;
     while let Some(row) = rows.next()? {
         n += 1;
-        if n <= 5 {
+        if n <= max_rows {
             let mut out = Vec::new();
             for i in 0..cols {
                 let v: rusqlite::types::Value = row.get(i)?;
@@ -35,7 +45,7 @@ fn main() -> anyhow::Result<()> {
                     rusqlite::types::Value::Text(s) => s,
                     other => format!("{other:?}"),
                 };
-                out.push(text.chars().take(60).collect::<String>());
+                out.push(text.chars().take(cell_chars).collect::<String>());
             }
             println!("row {n}: {}", out.join(" | "));
         }
