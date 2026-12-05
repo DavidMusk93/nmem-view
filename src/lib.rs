@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod config;
+pub mod delta_lane;
 pub mod demo;
 pub mod edge_db;
 pub mod edge_sync;

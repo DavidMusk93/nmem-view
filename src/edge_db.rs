@@ -457,6 +457,12 @@ impl EdgeDb {
         Ok(missing)
     }
 
+    /// One `store_metadata` value (the delta lane keeps its cursors there).
+    pub fn metadata_value(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.connect_ro()?;
+        Ok(read_metadata_value(&conn, key))
+    }
+
     /// Freshness of the replica, for health/UI ("last write N minutes ago").
     pub fn newest_write_at(&self) -> Result<Option<i64>> {
         let conn = self.connect_ro()?;
@@ -1051,6 +1057,15 @@ fn read_newest_write(conn: &Connection) -> Option<i64> {
     )
     .ok()
     .flatten()
+}
+
+fn read_metadata_value(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM store_metadata WHERE key = ?1",
+        [key],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
 }
 
 fn read_store_generation(conn: &Connection) -> i64 {

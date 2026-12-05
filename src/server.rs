@@ -257,6 +257,26 @@ fn api_err(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Erro
 
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
     let (seq, store_gen) = state.edge_db.current_watermark().unwrap_or((0, 0));
+    // The delta lane is the freshness path; the owner transports behind
+    // `edge_sync` are only the fallback, so a degraded transport must not be
+    // reported as a stale graph when the lane's cursor is current.
+    let delta_lane = crate::delta_lane::status(
+        state.edge_db.metadata_value("ostore_cursor").ok().flatten(),
+        state.edge_db.metadata_value("ostore_base").ok().flatten(),
+        state
+            .edge_db
+            .metadata_value("ostore_applied_at_unix_ms")
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse::<i64>().ok()),
+        crate::delta_lane::now_unix(),
+    );
+    let mut edge_sync = crate::edge_sync::status().await;
+    if delta_lane.as_ref().is_some_and(|lane| lane.fresh) {
+        if let Some(sync) = edge_sync.as_mut() {
+            sync.degraded = false;
+        }
+    }
     Json(serde_json::json!({
         "status": "ok",
         "triggers_installed": state.edge_db.triggers_installed(),
@@ -270,7 +290,8 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
         "session_renew_seconds": state.session_renew_secs,
         "session_absolute_hours": state.session_ttl_hours,
         "upgrade_watching": state.upgrade.dir.is_some(),
-        "edge_sync": crate::edge_sync::status().await,
+        "edge_sync": edge_sync,
+        "delta_lane": delta_lane,
     }))
 }
 
