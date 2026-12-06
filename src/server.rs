@@ -269,6 +269,17 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
             .ok()
             .flatten()
             .and_then(|value| value.parse::<i64>().ok()),
+        state
+            .edge_db
+            .metadata_value("ostore_last_attempt_unix_ms")
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse::<i64>().ok()),
+        state
+            .edge_db
+            .metadata_value("ostore_last_error")
+            .ok()
+            .flatten(),
         crate::delta_lane::now_unix(),
     );
     let mut edge_sync = crate::edge_sync::status().await;
