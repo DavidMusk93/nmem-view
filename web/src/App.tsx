@@ -639,6 +639,10 @@ const AuthenticatedApp: React.FC = () => {
       pane.removeEventListener('scroll', onScroll);
       if (raf) cancelAnimationFrame(raf);
       observer.disconnect();
+      // The bar is written straight to the DOM, so it must be cleared here as
+      // well: unmounting it while a memory is open (or closing the reader) would
+      // otherwise leave the last painted ratio in the header.
+      if (progressRef.current) progressRef.current.style.transform = 'scaleX(0)';
     };
   }, [detail]);
 
@@ -943,9 +947,11 @@ const AuthenticatedApp: React.FC = () => {
 
   return (
     <div className={`app-shell ${selectedId ? 'reader-open' : ''} ${sheetAnimating ? 'sheet-animating' : ''}`}>
-      <div className="reading-progress" aria-hidden>
-        <div className="reading-progress-bar" ref={progressRef} />
-      </div>
+      {selectedId && (
+        <div className="reading-progress" aria-hidden>
+          <div className="reading-progress-bar" ref={progressRef} />
+        </div>
+      )}
 
       <aside className="sidebar">
         <div className="sidebar-top">
