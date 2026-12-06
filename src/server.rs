@@ -119,6 +119,31 @@ impl AppState {
 }
 
 /// Normalize a configured URL prefix into `""` or `/segment[/segment...]`.
+/// Warn when the embedded bundle cannot work under the configured prefix.
+///
+/// `vite build` bakes the deployment path into `index.html` (`NMEM_VIEW_BASE_PATH`).
+/// A bundle built without it references `/assets/...`, so behind a reverse proxy at
+/// `/nmem-view` every script and stylesheet 404s and the page stays blank while the
+/// HTML itself answers 200 — exactly the failure this check exists for.
+pub fn bundle_prefix_warning(base_path: &str) -> Option<String> {
+    let base = normalize_base_path(base_path);
+    if base.is_empty() {
+        return None;
+    }
+    let index = WebAssets::get("index.html")?;
+    let html = std::str::from_utf8(index.data.as_ref()).ok()?;
+    let broken = html.contains("src=\"/assets/")
+        || html.contains("href=\"/assets/")
+        || html.contains("href=\"/logo.svg\"");
+    broken.then(|| {
+        format!(
+            "the embedded SPA was built without NMEM_VIEW_BASE_PATH={base}: its asset \
+             URLs point at the server root and will 404 behind the prefix. Rebuild with \
+             `(cd web && NMEM_VIEW_BASE_PATH={base} npm run build)`."
+        )
+    })
+}
+
 pub fn normalize_base_path(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('/');
     if trimmed.is_empty() {
@@ -990,5 +1015,24 @@ async fn serve_spa(uri: Uri, Extension(base): Extension<String>) -> Response {
             "frontend bundle not built; run `npm run build` in web/",
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod bundle_prefix_tests {
+    use super::bundle_prefix_warning;
+
+    #[test]
+    fn a_root_build_is_fine_without_a_prefix() {
+        assert_eq!(bundle_prefix_warning(""), None);
+        assert_eq!(bundle_prefix_warning("/"), None);
+    }
+
+    #[test]
+    fn the_committed_bundle_matches_a_prefixed_deployment() {
+        // CI builds web/dist with NMEM_VIEW_BASE_PATH=/nmem-view, so the embedded
+        // bundle must reference the prefix (this is the regression that made every
+        // asset 404 in production while the HTML still answered 200).
+        assert_eq!(bundle_prefix_warning("/nmem-view"), None);
     }
 }

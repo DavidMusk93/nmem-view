@@ -18,10 +18,21 @@ jobs:
           node-version: "20"
           cache: npm
           cache-dependency-path: web/package-lock.json
+      # The deployment prefix is baked into index.html at build time. Building with
+      # the same value production uses (and asserting it) is what stops a bundle
+      # whose assets 404 behind /nmem-view from ever being shipped.
       - name: build the web bundle
+        env:
+          NMEM_VIEW_BASE_PATH: /nmem-view
+          NMEM_VIEW_BUILD_VERSION: ci
         run: |
           npm ci --prefix web
           npm run build --prefix web
+      - name: the bundle must be built for the deployment prefix
+        run: |
+          grep -q 'src="/nmem-view/assets/' web/dist/index.html
+          grep -q 'href="/nmem-view/assets/' web/dist/index.html
+          ! grep -q 'src="/assets/' web/dist/index.html
 
       - uses: dtolnay/rust-toolchain@master
         with:

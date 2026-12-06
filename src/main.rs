@@ -164,6 +164,10 @@ async fn main() -> Result<()> {
                 sse_enabled: !cfg.disable_sse,
             };
 
+            if let Some(warning) = nmem_view::server::bundle_prefix_warning(&cfg.base_path) {
+                tracing::warn!("{warning}");
+                eprintln!("nmem-view: WARNING: {warning}");
+            }
             let app = build_router(app_state, &cfg.base_path);
             let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
             tracing::info!(
