@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Rust crate embeds the SPA with rust-embed, so `web/dist` must exist at
+      # compile time. It is a build artifact (gitignored), not a source file.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: build the web bundle
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-25
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets

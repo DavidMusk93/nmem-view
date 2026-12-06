@@ -1,5 +1,7 @@
 # nmem-view
 
+[![ci](https://github.com/DavidMusk93/nmem-view/actions/workflows/ci.yml/badge.svg)](https://github.com/DavidMusk93/nmem-view/actions/workflows/ci.yml)
+
 Read-only interactive web UI for [`nmem-edge`](https://github.com/DavidMusk93/nmem-edge) immutable knowledge memories.
 
 `nmem-view` binds directly to an `nmem-edge` SQLite database (`store.sqlite3`), installs lightweight SQLite change triggers (with automatic read-only `store_generation` fallback), and streams live updates to connected browsers via Server-Sent Events (SSE).
