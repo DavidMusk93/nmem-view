@@ -61,6 +61,31 @@ if [[ ${with_ui} == 1 ]]; then
   done
   PUPPETEER_MODULE=${PUPPETEER_MODULE:-} timeout 240 \
     node scripts/ui-guard.mjs "http://127.0.0.1:${port}${base_path}" ""
+  kill "${server_pid}" 2>/dev/null || true
+  server_pid=''
+
+  # A second, auth-enabled instance: an expired cookie must return the reader to
+  # the login screen instead of leaving a shell whose every read answers 401.
+  say "auth-expiry guard against a seeded demo instance (TOTP enabled)"
+  auth_secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
+  auth_port=$(for candidate in $(seq 18161 18240); do
+    if ! lsof -nP -iTCP:"${candidate}" -sTCP:LISTEN >/dev/null 2>&1; then echo "${candidate}"; break; fi
+  done)
+  [[ -n ${auth_port} ]] || { echo "no free port" >&2; exit 1; }
+  NMEM_VIEW_DB_PATH="$tmp/demo.sqlite3" \
+  NMEM_VIEW_STATE_DB="$tmp/state-auth.sqlite3" \
+  NMEM_VIEW_TOTP_SECRET="$auth_secret" \
+  NMEM_VIEW_LISTEN="127.0.0.1:${auth_port}" \
+  NMEM_VIEW_BASE_PATH="$base_path" \
+    ./target/release/nmem-view serve >"$tmp/server-auth.log" 2>&1 &
+  server_pid=$!
+  for _ in $(seq 1 30); do
+    curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${auth_port}${base_path}/api/health" && break
+    sleep 0.5
+  done
+  PUPPETEER_MODULE=${PUPPETEER_MODULE:-} timeout 240 \
+    node scripts/auth-expiry-guard.mjs \
+      "http://127.0.0.1:${auth_port}${base_path}" "$tmp/state-auth.sqlite3" "$auth_secret"
 else
   say "ui guard skipped (pass --with-ui, needs Chrome + puppeteer-core)"
 fi
