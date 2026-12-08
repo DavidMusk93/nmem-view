@@ -85,7 +85,7 @@ if [[ ${with_ui} == 1 ]]; then
   done
   PUPPETEER_MODULE=${PUPPETEER_MODULE:-} timeout 240 \
     node scripts/auth-expiry-guard.mjs \
-      "http://127.0.0.1:${auth_port}${base_path}" "$tmp/state-auth.sqlite3" "$auth_secret"
+      "http://127.0.0.1:${auth_port}${base_path}" "$auth_secret"
 else
   say "ui guard skipped (pass --with-ui, needs Chrome + puppeteer-core)"
 fi

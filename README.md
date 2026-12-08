@@ -216,19 +216,21 @@ It uses the app's `prefers-reduced-motion` path, so headless animation freezing
 does not produce false failures. Exit code 1 means a real regression.
 
 Session expiry has its own guard, because that failure mode is interaction and
-only visible in a browser — a dead cookie used to leave a live-looking shell, a
+only visible in a browser — a dead session used to leave a live-looking shell, a
 list that would not reload, and a "reconnecting" pill that never recovered:
 
 ```bash
-# BASE, the server's state DB (sessions live there) and the instance's TOTP secret
-node scripts/auth-expiry-guard.mjs http://127.0.0.1:8787/nmem-view /path/to/state.sqlite3 <base32-secret>
+node scripts/auth-expiry-guard.mjs http://127.0.0.1:8787/nmem-view [base32-secret]
 ```
 
-It signs in through the real OTP UI, deletes the session out-of-band, and
-asserts both detection paths (the tab wakes up / a read answers `401`): the
+It signs in through the real OTP UI, swaps the browser's session cookie for an
+unknown token (what the idle window leaves behind — no server state is touched),
+and asserts both detection paths (the tab wakes up / a read answers `401`): the
 login screen appears with the "session expired" note, the authenticated shell is
-torn down, and signing back in returns to the same memory. `scripts/ci-local.sh
---with-ui` runs it against a second, auth-enabled throwaway instance.
+torn down, and signing back in returns to the same memory. Because it only
+touches its own browser profile it also runs against a deployed instance;
+`scripts/ci-local.sh --with-ui` runs it against a second, auth-enabled throwaway
+instance.
 
 ## Quality Gates
 
