@@ -4,7 +4,10 @@ import { withBase } from '../base';
 
 const OTP_LENGTH = 6;
 
-export const LoginView: React.FC<{ onSuccess: () => void }> = ({ onSuccess }) => {
+export const LoginView: React.FC<{ onSuccess: () => void; expired?: boolean }> = ({
+  onSuccess,
+  expired = false,
+}) => {
   const [code, setCode] = useState('');
   const [focused, setFocused] = useState(true);
   const [verifying, setVerifying] = useState(false);
@@ -57,7 +60,7 @@ export const LoginView: React.FC<{ onSuccess: () => void }> = ({ onSuccess }) =>
 
   return (
     <div className="auth-overlay">
-      <div className="auth-card">
+      <div className={`auth-card ${expired ? 'auth-card-expired' : ''}`} data-auth-expired={expired ? 'true' : 'false'}>
         <div className="auth-logo">
           <img className="auth-logo-img" src={withBase('/logo.svg')} alt="nmem-view" width={64} height={64} />
           <div className="auth-logo-text">
@@ -66,7 +69,9 @@ export const LoginView: React.FC<{ onSuccess: () => void }> = ({ onSuccess }) =>
         </div>
 
         <h2>动态口令验证</h2>
-        <p className="auth-subtitle">请输入认证器中的 6 位 TOTP 验证码</p>
+        <p className="auth-subtitle">
+          {expired ? '会话已过期，请重新输入动态口令继续' : '请输入认证器中的 6 位 TOTP 验证码'}
+        </p>
 
         <form
           className="auth-form"

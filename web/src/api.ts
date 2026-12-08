@@ -11,6 +11,26 @@ import type {
 } from './types';
 import { withBase } from './base';
 
+/**
+ * Fired whenever the server rejects an authenticated read because the session is
+ * gone (idle window elapsed, cookie cleared, absolute cap hit).
+ *
+ * The alternative — every caller inventing its own 401 branch — is how the app
+ * used to end up half-signed-out: the list fetch dropped to the login screen
+ * while detail/prefetch/SSE failures were swallowed and left the reader showing
+ * stale content with a permanently "reconnecting" pill. One event, one owner.
+ */
+export const UNAUTHORIZED_EVENT = 'nmem-view:unauthorized';
+
+/** Paths where a 401 means "bad input", not "your session expired". */
+const NON_SESSION_PATHS = [/\/api\/auth\//, /\/api\/shares\/public\//];
+
+function reportUnauthorized(url: string, status: number): void {
+  if (status !== 401) return;
+  if (NON_SESSION_PATHS.some((pattern) => pattern.test(url))) return;
+  window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT, { detail: { url } }));
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(withBase(url), {
     credentials: 'same-origin',
@@ -25,6 +45,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     window.dispatchEvent(new CustomEvent('nmem-view:served-from-cache'));
   }
   if (!res.ok) {
+    reportUnauthorized(url, res.status);
     let msg = `HTTP ${res.status}`;
     try {
       const body = await res.json();
@@ -85,6 +106,7 @@ export const api = {
     });
     if (res.status === 304) return null;
     if (!res.ok) {
+      reportUnauthorized(`/api/memories/${encodeURIComponent(id)}`, res.status);
       const err = new Error(`HTTP ${res.status}`) as Error & { status?: number };
       err.status = res.status;
       throw err;

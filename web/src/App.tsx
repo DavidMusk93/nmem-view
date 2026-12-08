@@ -18,7 +18,7 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import { api } from './api';
+import { api, UNAUTHORIZED_EVENT } from './api';
 import { stripBase, withBase } from './base';
 import { clearVolatileCaches, graphCache, listCache, memoryCache } from './cache';
 import type {
@@ -126,6 +126,9 @@ const AuthenticatedApp: React.FC = () => {
   const [toc, setToc] = useState<TocEntry[]>([]);
 
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  // True when the shell was torn down by an expired session (as opposed to a
+  // deliberate sign-out): the login screen then says why it appeared.
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [selectedSpace, setSelectedSpace] = useState<string>('');
   const [tags, setTags] = useState<TagCount[]>([]);
@@ -221,10 +224,38 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, []);
 
+  /**
+   * The single way out of an authenticated session.
+   *
+   * An expired cookie has to tear down *everything* that was derived from it:
+   * the EventSource (otherwise the browser keeps retrying a 401 stream and the
+   * pill says "reconnecting" forever), the list/graph caches (they belong to a
+   * session that no longer proves anything), and any half-loaded detail. The
+   * selection itself is deliberately kept so signing back in returns the reader
+   * to the memory they were looking at.
+   */
+  const signOut = useCallback((reason: 'expired' | 'logout') => {
+    setAuth((prev) => (prev && prev.authenticated ? { ...prev, authenticated: false } : prev));
+    setSseConnected(false);
+    setDetailLoading(false);
+    clearVolatileCaches();
+    if (reason === 'expired') setSessionExpired(true);
+  }, []);
+
+  // Any authenticated read that comes back 401 means the session is gone — it
+  // does not matter which request noticed first.
+  useEffect(() => {
+    const onUnauthorized = () => signOut('expired');
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, [signOut]);
+
   const checkAuth = useCallback(async () => {
     try {
       const status = await api.authStatus();
       setAuth(status);
+      if (status.auth_enabled && status.authenticated) setSessionExpired(false);
+      return status;
     } catch {
       // Offline: keep reading what the service worker already cached instead of
       // dropping to a login screen that cannot be satisfied without network.
@@ -238,20 +269,61 @@ const AuthenticatedApp: React.FC = () => {
             public_url: null,
           },
         );
-        return;
+        return null;
       }
-      setAuth({
-        auth_enabled: false,
-        authenticated: false,
-        triggers_installed: false,
-        public_url: null,
-      });
+      // Server unreachable. An unanswered probe is not evidence that auth got
+      // disabled, and rendering the shell "signed in" would then hide every
+      // 401 behind an app that refuses to show the login screen.
+      setAuth(
+        (prev) =>
+          prev ?? {
+            auth_enabled: true,
+            authenticated: false,
+            triggers_installed: false,
+            public_url: null,
+          },
+      );
+      return null;
     }
   }, []);
+
+  // EventSource never exposes the HTTP status of a failed stream, so a dropped
+  // subscription is followed by one cheap question: is the session still valid?
+  // Throttled, skipped offline, and a network error is never read as expiry.
+  const lastProbeRef = useRef(0);
+  const authRef = useRef<AuthStatus | null>(null);
+  authRef.current = auth;
+  const probeSession = useCallback(async () => {
+    const current = authRef.current;
+    if (!current?.auth_enabled || !current.authenticated) return;
+    if (!navigator.onLine) return;
+    const now = Date.now();
+    if (now - lastProbeRef.current < 10_000) return;
+    lastProbeRef.current = now;
+    const status = await checkAuth();
+    if (status?.auth_enabled && !status.authenticated) signOut('expired');
+  }, [checkAuth, signOut]);
 
   useEffect(() => {
     void checkAuth();
   }, [checkAuth]);
+
+  // Coming back to a tab that slept through the idle window should land on the
+  // login screen, not on a reader whose every click silently fails.
+  useEffect(() => {
+    const recheck = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!authRef.current?.auth_enabled || !authRef.current.authenticated) return;
+      lastProbeRef.current = 0;
+      void probeSession();
+    };
+    document.addEventListener('visibilitychange', recheck);
+    window.addEventListener('focus', recheck);
+    return () => {
+      document.removeEventListener('visibilitychange', recheck);
+      window.removeEventListener('focus', recheck);
+    };
+  }, [probeSession]);
 
   const PAGE_SIZE = 30;
   const [loadingMore, setLoadingMore] = useState(false);
@@ -326,13 +398,13 @@ const AuthenticatedApp: React.FC = () => {
       if (idle) idle(warm);
       else window.setTimeout(warm, 600);
     } catch (err) {
-      if ((err as { status?: number })?.status === 401) {
-        setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
-      }
+      // The API layer already reported the 401; this keeps the direct path
+      // honest too (defence in depth, idempotent).
+      if ((err as { status?: number })?.status === 401) signOut('expired');
     } finally {
       setListLoading(false);
     }
-  }, [auth?.authenticated, selectedSpace, fetchPage, filterKey]);
+  }, [auth?.authenticated, selectedSpace, fetchPage, filterKey, signOut]);
 
   // Refresh the first page *in place*: keep the DOM identity of memories the
   // reader can already see, prepend what actually arrived, and highlight it for
@@ -692,6 +764,10 @@ const AuthenticatedApp: React.FC = () => {
       if (es.readyState === EventSource.CLOSED) {
         setSseConnected(false);
       }
+      // A 401 stream closes without a retry (per spec) while a network blip
+      // closes with one — indistinguishable from here, so ask the server once.
+      // Without this the pill sits on "reconnecting" forever after expiry.
+      void probeSession();
     };
     es.addEventListener('resync_required', () => {
       setSseConnected(true);
@@ -711,7 +787,7 @@ const AuthenticatedApp: React.FC = () => {
       es.close();
       setSseConnected(false);
     };
-  }, [auth?.authenticated]);
+  }, [auth?.authenticated, probeSession]);
 
   // Keyboard: j/k move through the list, / focuses search, [ ] collapse the next
   // section, ? shows the shortcut sheet, Esc dismisses overlays.
@@ -893,8 +969,9 @@ const AuthenticatedApp: React.FC = () => {
   };
 
   const handleLogout = async () => {
-    await api.logout();
-    setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
+    await api.logout().catch(() => {});
+    signOut('logout');
+    setSessionExpired(false);
   };
 
   const unitTypes = useMemo(() => {
@@ -942,7 +1019,15 @@ const AuthenticatedApp: React.FC = () => {
   }
 
   if (auth.auth_enabled && !auth.authenticated) {
-    return <LoginView onSuccess={() => void checkAuth()} />;
+    return (
+      <LoginView
+        expired={sessionExpired}
+        onSuccess={() => {
+          setSessionExpired(false);
+          void checkAuth();
+        }}
+      />
+    );
   }
 
   return (
