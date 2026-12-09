@@ -1796,13 +1796,36 @@ pre {
 
 .otp-boxes {
   position: relative;
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
   justify-content: center;
-  gap: clamp(4px, 1.4vw, 8px);
+  gap: 7px;
   width: 100%;
-  max-width: 330px;
+  max-width: 342px;
+  /* A recessed tray: six loose boxes floating on the card looked unfinished,
+     especially in the light theme where --code-bg is near-white too. */
+  padding: 12px 10px;
+  background: color-mix(in srgb, var(--bg-soft) 62%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: inset 0 1px 3px color-mix(in srgb, var(--text) 7%, transparent);
   cursor: text;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.otp-boxes:focus-within {
+  border-color: color-mix(in srgb, var(--primary) 45%, transparent);
+  box-shadow:
+    inset 0 1px 3px color-mix(in srgb, var(--text) 7%, transparent),
+    0 0 0 3px var(--primary-soft);
+}
+
+.otp-separator {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 28%, transparent);
 }
 
 .otp-hidden-input {
@@ -1819,57 +1842,89 @@ pre {
 
 .otp-slot {
   position: relative;
-  width: 100%;
+  flex: 1 1 0;
   min-width: 0;
-  height: 52px;
+  max-width: 54px;
+  height: 56px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--code-bg);
-  border: 1.5px solid var(--border-strong);
-  border-radius: 10px;
+  /* --code-bg (#fafafa in light) vanished against the white card; mix in the
+     soft surface so an empty slot still reads as a slot. */
+  background: color-mix(in srgb, var(--bg-soft) 58%, var(--bg-card));
+  border: 1.5px solid color-mix(in srgb, var(--text) 20%, transparent);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--bg-card) 70%, transparent);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
-  font-size: 24px;
-  font-weight: 600;
+  font-size: 26px;
+  font-weight: 650;
   color: var(--text);
   user-select: none;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease,
+    transform 0.14s ease;
+}
+
+/* Empty, not-yet-active slots get a quiet dot so the row reads as six
+   positions to fill instead of six blank tiles. */
+.otp-slot:not(.filled):not(.active)::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 24%, transparent);
 }
 
 .otp-slot.active {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-soft);
-  background: var(--bg-soft);
+  background: var(--bg-card);
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 3px var(--primary-soft),
+    0 6px 14px color-mix(in srgb, var(--text) 12%, transparent);
 }
 
 .otp-slot.active::after {
   content: "";
   position: absolute;
-  width: 2px;
-  height: 24px;
-  border-radius: 1px;
+  width: 3px;
+  height: 28px;
+  border-radius: 2px;
   background: var(--primary);
-  animation: otp-caret 1s steps(1, end) infinite;
+  animation: otp-caret 1.06s steps(1, end) infinite;
 }
 
 .otp-slot.filled {
-  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
-  background: var(--bg-soft);
+  border-color: color-mix(in srgb, var(--primary) 48%, transparent);
+  background: color-mix(in srgb, var(--primary) 13%, var(--bg-card));
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--text) 9%, transparent);
+  animation: otp-pop 0.16s ease-out both;
 }
 
 .otp-boxes.verifying .otp-slot {
   border-color: var(--primary);
-  opacity: 0.72;
+  opacity: 0.6;
+  animation: otp-pulse 0.9s ease-in-out infinite alternate;
 }
 
 .otp-boxes.error .otp-slot {
   border-color: var(--rose);
+  background: color-mix(in srgb, var(--rose) 7%, var(--bg-card));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--rose) 22%, transparent);
 }
 
 .otp-boxes.shake {
   animation: otp-shake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes otp-pop {
+  from { transform: scale(0.92); }
+  to { transform: scale(1); }
+}
+
+@keyframes otp-pulse {
+  from { opacity: 0.45; }
+  to { opacity: 0.8; }
 }
 
 @keyframes otp-caret {
@@ -1884,10 +1939,40 @@ pre {
   40%, 60% { transform: translateX(6px); }
 }
 
+/* Fixed-height feedback line: swapping hint/verifying must not push the
+   footnote around. */
+.otp-feedback {
+  min-height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.otp-hint {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  letter-spacing: 0.02em;
+}
+
 .otp-status {
   font-size: 12px;
+  font-weight: 600;
   color: var(--primary);
   letter-spacing: 0.02em;
+}
+
+/* The global reduced-motion rule would freeze the caret at its transparent
+   keyframe; keep a static caret instead of none. */
+@media (prefers-reduced-motion: reduce) {
+  .otp-slot.active::after {
+    animation: none;
+    opacity: 1;
+  }
+  .otp-slot.filled,
+  .otp-boxes.verifying .otp-slot,
+  .otp-boxes.shake {
+    animation: none;
+  }
 }
 
 .auth-error {
@@ -3000,12 +3085,19 @@ body {
   }
 
   .otp-slot {
-    height: 46px;
-    font-size: 20px;
+    height: 52px;
+    font-size: 23px;
+    border-radius: 12px;
   }
 
   .otp-boxes {
-    gap: 5px;
+    gap: 6px;
+    padding: 10px 8px;
+    border-radius: 16px;
+  }
+
+  .otp-separator {
+    width: 9px;
   }
 }
 

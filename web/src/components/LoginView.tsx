@@ -108,18 +108,35 @@ export const LoginView: React.FC<{ onSuccess: () => void; expired?: boolean }> =
               const char = code[idx] ?? '';
               const isFilled = char !== '';
               const isActive = focused && !verifying && idx === activeIndex && !isFilled;
-              return (
+              const slot = (
                 <div
                   key={idx}
+                  aria-hidden="true"
                   className={`otp-slot ${isFilled ? 'filled' : ''} ${isActive ? 'active' : ''}`}
                 >
                   {char}
                 </div>
               );
+              // TOTP codes are read as two triples (123-456); the dash keeps
+              // the eye from re-counting six identical boxes.
+              return idx === OTP_LENGTH / 2 ? (
+                <React.Fragment key={idx}>
+                  <span className="otp-separator" aria-hidden="true" />
+                  {slot}
+                </React.Fragment>
+              ) : (
+                slot
+              );
             })}
           </div>
 
-          {verifying && <div className="otp-status">正在验证…</div>}
+          <div className="otp-feedback" aria-live="polite">
+            {verifying ? (
+              <div className="otp-status">正在验证…</div>
+            ) : (
+              <div className="otp-hint">点按输入 · 支持粘贴与验证码自动填充</div>
+            )}
+          </div>
         </form>
 
         {error && <div className="auth-error">{error}</div>}
