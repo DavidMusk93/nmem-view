@@ -1770,10 +1770,6 @@ pre {
   letter-spacing: 0.03em;
 }
 
-.auth-prompt {
-  color: var(--warm);
-}
-
 .auth-card h2 {
   margin: 0 0 8px;
   font-size: 18px;

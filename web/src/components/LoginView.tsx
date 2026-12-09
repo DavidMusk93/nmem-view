@@ -63,9 +63,7 @@ export const LoginView: React.FC<{ onSuccess: () => void; expired?: boolean }> =
       <div className={`auth-card ${expired ? 'auth-card-expired' : ''}`} data-auth-expired={expired ? 'true' : 'false'}>
         <div className="auth-logo">
           <img className="auth-logo-img" src={withBase('/logo.svg')} alt="nmem-view" width={64} height={64} />
-          <div className="auth-logo-text">
-            <span className="auth-prompt">◈</span> nmem-view
-          </div>
+          <div className="auth-logo-text">nmem-view</div>
         </div>
 
         <h2>动态口令验证</h2>
