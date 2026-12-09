@@ -4369,3 +4369,202 @@ section.section-flash {
   background: color-mix(in srgb, var(--amber) 16%, transparent);
   vertical-align: middle;
 }
+
+/* ==========================================================================
+   Phone touch pass: accidental taps are a target-size + gesture problem
+   --------------------------------------------------------------------------
+   Measured at 390px, most controls were 19-34px tall and <16px inputs made
+   iOS Safari focus-zoom the page. Rules below (appended last, so they win
+   over the desktop sizes and the earlier 980px block): every standalone
+   control reaches ~40-44px, gaps between neighbours grow, form text is
+   16px, and coarse pointers get manipulation/flash-free taps. Gesture
+   tightening (edge-only reader swipe, long-press click suppression) lives
+   in App.tsx.
+   ========================================================================== */
+@media (hover: none) {
+  body,
+  button,
+  a,
+  input,
+  select,
+  [role='button'] {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  [role='button'],
+  .memory-card {
+    /* kills double-tap zoom delay/zoom without blocking scroll pan */
+    touch-action: manipulation;
+  }
+}
+
+@media (max-width: 980px) {
+  /* Standalone icon/action buttons: 28-34px -> 44px */
+  .icon-btn-mini,
+  .list-header-actions .icon-btn-mini {
+    min-width: 44px;
+    min-height: 44px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .segmented-mini button {
+    min-width: 44px;
+    min-height: 40px;
+    padding: 8px 12px;
+  }
+
+  .ghost-btn-sm,
+  .primary-btn-sm,
+  .mobile-back {
+    min-height: 40px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .detail-actions {
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  /* Search row: 44px tall, 16px text (no iOS focus zoom), roomy clear/⌘K */
+  .search-box {
+    min-height: 44px;
+    padding: 4px 6px 4px 10px;
+  }
+
+  .search-box input,
+  .filter-select,
+  .rich-table-search input,
+  .palette-input-row input,
+  .custom-ttl-input {
+    font-size: 16px;
+  }
+
+  /* The wrappers are 44px but the borderless inputs inside were only ~20px
+     tall, so taps on the padding around the text missed the field. */
+  .search-box input,
+  .rich-table-search input {
+    min-height: 36px;
+  }
+
+  .clear-btn {
+    min-width: 40px;
+    min-height: 40px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .palette-key {
+    min-width: 44px;
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: 4px;
+  }
+
+  /* Filters + status tabs: 25-30px -> 40-44px with breathing room */
+  .filter-select {
+    min-height: 44px;
+  }
+
+  .status-tabs {
+    gap: 6px;
+    padding: 4px;
+  }
+
+  .status-tabs button {
+    min-height: 40px;
+    font-size: 12.5px;
+  }
+
+  .tag-toggle-btn {
+    min-height: 40px;
+    padding: 8px 0;
+  }
+
+  .link-reset {
+    min-height: 40px;
+    min-width: 48px;
+    padding: 8px 6px;
+  }
+
+  .tag-cloud-list {
+    gap: 8px;
+    max-height: 128px;
+  }
+
+  .tag-pill {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+
+  /* Reader: chips/buttons sit in the scroll path, so give them real height */
+  .tag-row {
+    gap: 8px;
+  }
+
+  .tag-chip {
+    min-height: 34px;
+    padding: 6px 11px;
+  }
+
+  .evo-jump-btn {
+    min-height: 48px;
+  }
+
+  .md-section-header {
+    min-height: 48px;
+  }
+
+  .toc-link {
+    min-height: 40px;
+    padding: 8px;
+  }
+
+  .rich-table-search {
+    min-height: 44px;
+  }
+
+  .rich-table th {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+
+  .history-target {
+    min-height: 44px;
+    align-items: center;
+    padding: 10px 0;
+  }
+
+  /* Modals / sheets / palette rows */
+  .palette-item {
+    min-height: 48px;
+  }
+
+  .preset-pill {
+    min-height: 40px;
+    padding: 8px 14px;
+  }
+
+  .checkbox-row {
+    min-height: 44px;
+  }
+
+  .usage-list button {
+    min-height: 44px;
+  }
+
+  /* Sidebar footer links were 15px tall text at the very bottom edge */
+  .footer-hint {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 12px;
+  }
+}

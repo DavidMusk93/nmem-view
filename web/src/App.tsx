@@ -182,6 +182,8 @@ const AuthenticatedApp: React.FC = () => {
   const pullStartRef = useRef<number | null>(null);
   const [pullY, setPullY] = useState(0);
   const longPressRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
+  const pullYRef = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [freshList, setFreshList] = useState(true);
   const [offline, setOffline] = useState(!navigator.onLine);
@@ -190,7 +192,7 @@ const AuthenticatedApp: React.FC = () => {
   const [listMode, setListMode] = useState<'list' | 'timeline'>('list');
   const [activeSection, setActiveSection] = useState('');
   const progressRef = useRef<HTMLDivElement | null>(null);
-  const swipeStartX = useRef<number | null>(null);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const mainPaneRef = useRef<HTMLElement | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
 
@@ -946,7 +948,11 @@ const AuthenticatedApp: React.FC = () => {
   const startLongPress = useCallback(
     (id: string, publicId: string) => {
       if (longPressRef.current) window.clearTimeout(longPressRef.current);
+      longPressFiredRef.current = false;
       longPressRef.current = window.setTimeout(() => {
+        // The copy already happened; the click synthesized on finger-up must
+        // not also open the card the user was only long-pressing.
+        longPressFiredRef.current = true;
         void copyText(publicId).then((ok) => {
           if (ok) flashCopied(publicId);
         });
@@ -1248,16 +1254,23 @@ const AuthenticatedApp: React.FC = () => {
             const start = pullStartRef.current;
             if (start === null) return;
             const delta = (event.touches[0]?.clientY ?? start) - start;
-            setPullY(delta > 0 ? Math.min(delta * 0.5, 72) : 0);
+            pullYRef.current = delta > 0 ? Math.min(delta * 0.5, 72) : 0;
+            setPullY(pullYRef.current);
           }}
           onTouchEnd={() => {
-            const shouldRefresh = pullY > 48;
+            const shouldRefresh = pullYRef.current > 48;
             pullStartRef.current = null;
+            pullYRef.current = 0;
             setPullY(0);
             if (shouldRefresh) {
               clearVolatileCaches();
               void loadFirstPage();
             }
+          }}
+          onTouchCancel={() => {
+            pullStartRef.current = null;
+            pullYRef.current = 0;
+            setPullY(0);
           }}
           onScroll={(event) => {
             if (preview) closePreview();
@@ -1315,7 +1328,13 @@ const AuthenticatedApp: React.FC = () => {
                   type="button"
                   data-id={mem.edge_id}
                   className={`memory-card ${isSelected ? 'selected' : ''} status-${mem.evolution.status} ${arrivedIds.includes(mem.edge_id) ? 'just-arrived' : ''}`}
-                  onClick={() => selectMemory(mem.edge_id)}
+                  onClick={() => {
+                    if (longPressFiredRef.current) {
+                      longPressFiredRef.current = false;
+                      return;
+                    }
+                    selectMemory(mem.edge_id);
+                  }}
                   onMouseEnter={(event) => {
                     prefetchMemory(mem.edge_id, graphDepth);
                     openPreview(mem.edge_id, event.currentTarget.getBoundingClientRect().top);
@@ -1418,15 +1437,24 @@ const AuthenticatedApp: React.FC = () => {
         className="main-pane"
         ref={mainPaneRef}
         onTouchStart={(event) => {
-          swipeStartX.current = event.touches[0]?.clientX ?? null;
+          const t = event.touches[0];
+          swipeStartRef.current = t ? { x: t.clientX, y: t.clientY } : null;
         }}
         onTouchEnd={(event) => {
-          const start = swipeStartX.current;
-          swipeStartX.current = null;
+          const start = swipeStartRef.current;
+          swipeStartRef.current = null;
           if (start === null || window.innerWidth > 980) return;
-          const delta = (event.changedTouches[0]?.clientX ?? start) - start;
-          // swipe right from the edge = "back to the list" on phones
-          if (delta > 72) selectMemory(null);
+          const t = event.changedTouches[0];
+          if (!t) return;
+          const dx = t.clientX - start.x;
+          const dy = t.clientY - start.y;
+          // Edge swipe only: a rightward drift starting mid-article (scrolling,
+          // panning a table/graph) must not slam the reader shut. The gesture
+          // also has to be clearly horizontal, not a diagonal scroll.
+          if (start.x <= 28 && dx > 72 && dx > 2 * Math.abs(dy)) selectMemory(null);
+        }}
+        onTouchCancel={() => {
+          swipeStartRef.current = null;
         }}
       >
         {detailLoading && !detail ? (
