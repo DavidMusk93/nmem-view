@@ -43,3 +43,36 @@ jobs:
       - run: cargo fmt -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
+
+  # The layout/gesture guards only fail in a real browser, and nothing else here
+  # renders the SPA, so they rot silently when they are not run: scripts/ui-guard.mjs
+  # sat red for two weeks after the phone reader stopped auto-opening. Run the same
+  # entry point a developer runs (docs/ci.yml.example calls it too).
+  ui-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-25
+      - uses: Swatinem/rust-cache@v2
+
+      # The guards drive Chrome through puppeteer-core, which they resolve from
+      # PUPPETEER_MODULE; the runner already ships Chrome itself.
+      - name: browser driver
+        run: |
+          npm i -g puppeteer-core@23
+          echo "PUPPETEER_MODULE=$(npm root -g)/puppeteer-core" >> "$GITHUB_ENV"
+          echo "CHROME_PATH=$(command -v google-chrome || command -v chromium-browser || command -v chromium)" >> "$GITHUB_ENV"
+
+      - name: layout, touch and session guards against a seeded demo db
+        env:
+          BASE_PATH: /nmem-view
+        run: scripts/ci-local.sh --with-ui
