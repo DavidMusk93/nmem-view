@@ -29,16 +29,19 @@ trap cleanup EXIT
 
 say() { printf '\n== %s\n' "$*"; }
 
-say "rust: fmt / clippy / tests"
-cargo fmt -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-
 say "web: build (base path ${base_path})"
 if [[ ! -d web/node_modules ]]; then
   (cd web && npm ci --no-audit --no-fund)
 fi
 (cd web && NMEM_VIEW_BASE_PATH="$base_path" NMEM_VIEW_BUILD_VERSION="${NMEM_VIEW_BUILD_VERSION:-ci}" npm run build)
+
+# The crate embeds the SPA with rust-embed, so `web/dist` has to exist before any
+# cargo step compiles it: on a fresh checkout the gates below used to fail with
+# "no method named `get` found for struct `WebAssets`" instead of running.
+say "rust: fmt / clippy / tests"
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
 
 if [[ ${with_ui} == 1 ]]; then
   say "ui guard against a seeded demo instance"

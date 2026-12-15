@@ -192,7 +192,7 @@ root-mounted serving.
 ## Everything CI runs, in one command
 
 ```bash
-scripts/ci-local.sh            # cargo fmt --check, clippy -D warnings, tests, web build
+scripts/ci-local.sh            # web build, then cargo fmt --check, clippy -D warnings, tests
 scripts/ci-local.sh --with-ui  # ... plus the browser guards (layout + session expiry) against a seeded demo db
 PUPPETEER_MODULE=/path/to/node_modules CHROME_PATH=/path/to/chrome \
   scripts/ci-local.sh --with-ui
