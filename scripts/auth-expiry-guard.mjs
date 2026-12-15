@@ -235,4 +235,6 @@ try {
     process.exit(1);
   }
   console.log('\nauth-expiry guard passed');
+  // a lingering Chrome child would keep this process alive until `timeout` kills it
+  process.exit(0);
 }

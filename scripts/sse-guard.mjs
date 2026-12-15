@@ -36,3 +36,5 @@ try {
 } finally {
   await browser.close();
 }
+// a lingering Chrome child would keep this process alive; the run is over
+process.exit(0);

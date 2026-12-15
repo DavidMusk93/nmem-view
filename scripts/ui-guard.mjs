@@ -491,3 +491,7 @@ if (fail.length > 0) {
   process.exit(1);
 }
 console.log('\nall UI checks passed');
+// Chrome can outlive `browser.close()` for a moment; a leftover child with piped
+// stdio keeps this process alive until `timeout` kills it (exit 124), which turns
+// a green run red for no reason. Exit as soon as the verdict is printed.
+process.exit(0);

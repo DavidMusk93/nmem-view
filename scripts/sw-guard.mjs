@@ -27,3 +27,5 @@ try {
   if (offline !== 'network error') throw new Error(offline);
   console.log('ok   live owner relations are no-store and never replayed offline');
 } finally { await browser.close(); }
+// a lingering Chrome child would keep this process alive; the run is over
+process.exit(0);
