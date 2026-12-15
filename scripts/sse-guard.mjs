@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 // Exercise live SSE updates against an isolated, writable seed-demo database.
-// Usage: PUPPETEER_MODULE=... node scripts/sse-guard.mjs BASE DB_PATH
-import { createRequire } from 'node:module';
+// Usage: node scripts/sse-guard.mjs BASE DB_PATH   (driver auto-resolved, see scripts/puppeteer-driver.mjs)
 import { execFileSync } from 'node:child_process';
-const require = createRequire(import.meta.url);
-const puppeteer = require(process.env.PUPPETEER_MODULE || 'puppeteer-core');
+import { loadPuppeteer, chromePath } from './puppeteer-driver.mjs';
+const puppeteer = loadPuppeteer();
 const [base, db] = process.argv.slice(2);
 if (!base || !db) throw new Error('provide base URL and isolated demo database path');
-const chrome = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const chrome = chromePath();
 const sql = (query) => execFileSync('sqlite3', [db, query], { encoding: 'utf8' }).trim();
 const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox'] });
 try {

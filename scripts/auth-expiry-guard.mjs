@@ -19,16 +19,15 @@
 // In both cases the login overlay must appear with the "expired" note, the
 // authenticated shell must be gone, and signing back in must return the reader
 // to the memory it was on.
-import { createRequire } from 'node:module';
 import { createHmac } from 'node:crypto';
+import { loadPuppeteer, chromePath } from './puppeteer-driver.mjs';
 
-const require = createRequire(import.meta.url);
-const puppeteer = require(process.env.PUPPETEER_MODULE || 'puppeteer-core');
+const puppeteer = loadPuppeteer();
 
 const [base, secretArg] = process.argv.slice(2);
 if (!base) throw new Error('provide the base URL');
 const totpSecret = secretArg || 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
-const chromePath = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const chromeBinary = chromePath();
 const sessionCookie = process.env.SESSION_COOKIE || 'nmem_view_session';
 const periodMs = 30_000;
 
@@ -148,7 +147,7 @@ const waitForExpiredOverlay = async (page, label) => {
 };
 
 const browser = await puppeteer.launch({
-  executablePath: chromePath,
+  executablePath: chromeBinary,
   headless: true,
   args: ['--no-sandbox', '--disable-dev-shm-usage'],
 });

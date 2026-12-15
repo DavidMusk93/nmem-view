@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Optional UI regression guard for nmem-view.
 //
-//   npm i puppeteer-core            # once, anywhere: PUPPETEER_MODULE=/path/to/node_modules
+//   npm i --prefix .tmp/ui puppeteer-core   # once, or set PUPPETEER_MODULE=…/node_modules/puppeteer-core
 //   node scripts/ui-guard.mjs http://127.0.0.1:8789/nmem-view [memory-path]
 //
 // It asserts the layout invariants that have actually broken before:
@@ -13,20 +13,12 @@
 //      its "back to list" affordance
 //
 // The module is resolved lazily so the repository does not depend on a browser
-// driver for normal builds.
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const puppeteerPath =
-  process.env.PUPPETEER_MODULE ||
-  process.env.PUPPETEER_CORE ||
-  'puppeteer-core';
-const puppeteer = require(puppeteerPath);
+// driver for normal builds; see scripts/puppeteer-driver.mjs for the search order.
+import { loadPuppeteer, chromePath } from './puppeteer-driver.mjs';
 
 const base = (process.argv[2] || 'http://127.0.0.1:8789/nmem-view').replace(/\/$/, '');
 const memoryPath = process.argv[3] || '';
-const chrome =
-  process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const chrome = chromePath();
 
 const fail = [];
 const check = (name, ok, detail) => {
@@ -34,6 +26,7 @@ const check = (name, ok, detail) => {
   if (!ok) fail.push(name);
 };
 
+const puppeteer = loadPuppeteer();
 const browser = await puppeteer.launch({
   executablePath: chrome,
   headless: 'new',

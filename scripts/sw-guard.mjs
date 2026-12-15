@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 // Verify that live owner relations never fall back to a service-worker cache.
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-const puppeteer = require(process.env.PUPPETEER_MODULE || 'puppeteer-core');
+import { loadPuppeteer, chromePath } from './puppeteer-driver.mjs';
+const puppeteer = loadPuppeteer();
 const base = process.argv[2];
 if (!base) throw new Error('provide isolated instance URL');
-const browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, args: ['--no-sandbox'] });
+const browser = await puppeteer.launch({ executablePath: chromePath(), headless: true, args: ['--no-sandbox'] });
 try {
   const page = await browser.newPage();
   await page.goto(`${base.replace(/\/$/, '')}/`, { waitUntil: 'networkidle2' });

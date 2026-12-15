@@ -44,6 +44,24 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 
 if [[ ${with_ui} == 1 ]]; then
+  # The guards drive Chrome through puppeteer-core, which the crate must not
+  # depend on. Resolve it here, and install it into the gitignored .tmp/ui the
+  # first time this machine has no copy: a fresh checkout used to die with
+  # "Cannot find module 'puppeteer-core'" before a single check ran.
+  driver=${PUPPETEER_MODULE:-}
+  if [[ -z ${driver} && -d .tmp/ui/node_modules/puppeteer-core ]]; then
+    driver=$PWD/.tmp/ui/node_modules/puppeteer-core
+  fi
+  if [[ -z ${driver} && -d "$(npm root -g)/puppeteer-core" ]]; then
+    driver=$(npm root -g)/puppeteer-core
+  fi
+  if [[ -z ${driver} ]]; then
+    say "browser driver: installing puppeteer-core into .tmp/ui (gitignored, once)"
+    npm i --prefix .tmp/ui --no-save --no-audit --no-fund puppeteer-core@23
+    driver=$PWD/.tmp/ui/node_modules/puppeteer-core
+  fi
+  export PUPPETEER_MODULE=$driver
+
   say "ui guard against a seeded demo instance"
   cargo run --quiet --release -- seed-demo --db "$tmp/demo.sqlite3" --force
   port=$(for candidate in $(seq 18080 18160); do
@@ -62,8 +80,7 @@ if [[ ${with_ui} == 1 ]]; then
     curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${port}${base_path}/api/health" && break
     sleep 0.5
   done
-  PUPPETEER_MODULE=${PUPPETEER_MODULE:-} timeout 240 \
-    node scripts/ui-guard.mjs "http://127.0.0.1:${port}${base_path}" ""
+  timeout 240 node scripts/ui-guard.mjs "http://127.0.0.1:${port}${base_path}" ""
   kill "${server_pid}" 2>/dev/null || true
   server_pid=''
 
@@ -86,9 +103,8 @@ if [[ ${with_ui} == 1 ]]; then
     curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${auth_port}${base_path}/api/health" && break
     sleep 0.5
   done
-  PUPPETEER_MODULE=${PUPPETEER_MODULE:-} timeout 240 \
-    node scripts/auth-expiry-guard.mjs \
-      "http://127.0.0.1:${auth_port}${base_path}" "$auth_secret"
+  timeout 240 node scripts/auth-expiry-guard.mjs \
+    "http://127.0.0.1:${auth_port}${base_path}" "$auth_secret"
 else
   say "ui guard skipped (pass --with-ui, needs Chrome + puppeteer-core)"
 fi

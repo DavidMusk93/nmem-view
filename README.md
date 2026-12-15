@@ -194,9 +194,12 @@ root-mounted serving.
 ```bash
 scripts/ci-local.sh            # web build, then cargo fmt --check, clippy -D warnings, tests
 scripts/ci-local.sh --with-ui  # ... plus the browser guards (layout + session expiry) against a seeded demo db
-PUPPETEER_MODULE=/path/to/node_modules CHROME_PATH=/path/to/chrome \
-  scripts/ci-local.sh --with-ui
 ```
+
+`--with-ui` installs `puppeteer-core` into the gitignored `.tmp/ui` the first time
+the machine has no copy, and finds Chrome on macOS or on `PATH`; set
+`PUPPETEER_MODULE=/path/to/node_modules/puppeteer-core` / `CHROME_PATH` to point
+it at an existing driver instead.
 
 `docs/ci.yml.example` calls the same script, so a green local run is the same
 evidence CI would produce.
@@ -208,7 +211,7 @@ band, a selected list card that shrank to its meta row, a phone viewport with
 horizontal overflow) are covered by a headless-browser check:
 
 ```bash
-npm i puppeteer-core                     # or set PUPPETEER_MODULE=/path/to/node_modules
+npm i --prefix .tmp/ui puppeteer-core    # or set PUPPETEER_MODULE=/path/to/node_modules/puppeteer-core
 node scripts/ui-guard.mjs http://127.0.0.1:8787/nmem-view [m/<memory>]
 ```
 
