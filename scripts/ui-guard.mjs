@@ -41,6 +41,41 @@ const browser = await puppeteer.launch({
 });
 
 try {
+  // Phones deliberately land on the list — the reader is a sheet the reader opens
+  // by tapping a memory (b0a8ef2), so the phone assertions below cannot assume a
+  // reader is already mounted. Desktop still auto-selects on load.
+  const openPhoneReader = async (p) => {
+    const sheetLeft = () =>
+      p.evaluate(() => {
+        const pane = document.querySelector('.main-pane');
+        if (!pane) return null;
+        return Math.round(new DOMMatrixReadOnly(getComputedStyle(pane).transform).m41);
+      });
+    let left = await sheetLeft();
+    if (left !== null && Math.abs(left) < 1) return;
+    await p.waitForSelector('.memory-card', { timeout: 15000 });
+    await p.evaluate(() => {
+      document
+        .querySelector('.memory-card')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    try {
+      await p.waitForFunction(
+        () => {
+          const pane = document.querySelector('.main-pane');
+          if (!pane) return false;
+          return Math.abs(new DOMMatrixReadOnly(getComputedStyle(pane).transform).m41) < 1;
+        },
+        { timeout: 15000 },
+      );
+    } catch {
+      left = await sheetLeft();
+      throw new Error(`phone reader sheet never slid on-screen (left ${left}px)`);
+    }
+    // let the slide settle so the layout checks measure the resting sheet
+    await new Promise((r) => setTimeout(r, 500));
+  };
+
   // --- first paint -------------------------------------------------------
   // The bundle is ~250KB gzipped; index.html must ship a boot skeleton (and the
   // pre-mount theme script) so the first paint is never a blank canvas.
@@ -208,6 +243,7 @@ try {
   await phone.setViewport({ width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
   await phone.goto(`${base}/${memoryPath}`, { waitUntil: 'networkidle2', timeout: 30000 });
   await new Promise((r) => setTimeout(r, 800));
+  await openPhoneReader(phone);
 
   const mobile = await phone.evaluate(() => ({
     innerWidth: window.innerWidth,
@@ -345,6 +381,7 @@ try {
   await motion.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   await motion.goto(`${base}/${memoryPath}`, { waitUntil: 'networkidle2', timeout: 30000 });
   await new Promise((r) => setTimeout(r, 700));
+  await openPhoneReader(motion);
 
   const sheetRun = await motion.evaluate(async () => {
     const pane = document.querySelector('.main-pane');
@@ -431,6 +468,7 @@ try {
     };
   });
   await livePage.goto(`${base}/${memoryPath}`, { waitUntil: 'networkidle2', timeout: 30000 });
+  await openPhoneReader(livePage);
   await livePage.waitForSelector('.live-relations button', { timeout: 10000 });
   const pending = await livePage.evaluate(() => ({
     buttons: document.querySelectorAll('.live-relations button').length,
