@@ -6,10 +6,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, TryLockError};
 use std::time::{Duration, Instant};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the newest-write timestamp may be reused before the background
+/// watcher refreshes it. The probe must never run that aggregate itself.
+const NEWEST_WRITE_TTL: Duration = Duration::from_secs(60);
+/// `(refreshed_at, newest_write_at_unix_ms)`
+type NewestWriteCache = Arc<StdMutex<Option<(Instant, Option<i64>)>>>;
 /// Wall-clock ceiling for one full-scan list request. SQLite aborts the
 /// statement once the deadline passes, so a cold page cache degrades the request
 /// instead of pinning a blocking thread for hours (2026-12-21 outage).
@@ -211,6 +217,9 @@ pub struct EdgeDb {
     /// vm-step granularity of the deadline check (tests shrink it so a tiny
     /// fixture still trips the interrupt).
     full_scan_progress_ops: i32,
+    /// Cached newest-write timestamp: `(refreshed_at, value)`.
+    newest_write_cache: NewestWriteCache,
+    newest_write_busy: Arc<AtomicBool>,
 }
 
 impl EdgeDb {
@@ -227,6 +236,8 @@ impl EdgeDb {
             full_scan_gate: Arc::new(StdMutex::new(())),
             full_scan_deadline: Some(DEFAULT_FULL_SCAN_DEADLINE),
             full_scan_progress_ops: 10_000,
+            newest_write_cache: Arc::new(StdMutex::new(None)),
+            newest_write_busy: Arc::new(AtomicBool::new(false)),
         };
         if !readonly {
             match db.install_triggers() {
@@ -327,9 +338,58 @@ impl EdgeDb {
             store_generation,
             triggers_installed: self.triggers_installed,
             search_installed: self.search_installed,
-            newest_write_at_unix_ms: read_newest_write(&conn),
+            // Never the aggregate: on a cold cache that read is what made the
+            // probe overshoot its budget. A background refresh keeps it warm.
+            newest_write_at_unix_ms: self.newest_write_at_cached(),
             metadata,
         })
+    }
+
+    /// Last known newest-write timestamp (never runs a query).
+    pub fn newest_write_at_cached(&self) -> Option<i64> {
+        self.newest_write_cache
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().and_then(|(_, value)| *value))
+    }
+
+    /// Refresh the cached timestamp now (blocking; call from a blocking thread).
+    pub fn refresh_newest_write_cache(&self) {
+        if let Ok(Some(value)) = self.newest_write_at() {
+            if let Ok(mut guard) = self.newest_write_cache.lock() {
+                *guard = Some((Instant::now(), Some(value)));
+            }
+        } else if let Ok(mut guard) = self.newest_write_cache.lock() {
+            *guard = Some((Instant::now(), None));
+        }
+    }
+
+    /// Refresh in the background when the cached value is older than the TTL and
+    /// no refresh is already running. Never blocks the caller.
+    pub fn refresh_newest_write_if_due(&self) {
+        let due = match self.newest_write_cache.lock() {
+            Ok(guard) => guard
+                .as_ref()
+                .map(|(at, _)| at.elapsed() >= NEWEST_WRITE_TTL)
+                .unwrap_or(true),
+            Err(_) => false,
+        };
+        if !due || self.newest_write_busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let this = self.clone();
+        let spawn = tokio::runtime::Handle::try_current().ok().map(|handle| {
+            handle.spawn_blocking(move || {
+                this.refresh_newest_write_cache();
+                this.newest_write_busy.store(false, Ordering::Release);
+            });
+        });
+        if spawn.is_none() {
+            // No runtime (CLI/tests): do it inline, the caller is not a reactor.
+            self.newest_write_busy.store(true, Ordering::Release);
+            self.refresh_newest_write_cache();
+            self.newest_write_busy.store(false, Ordering::Release);
+        }
     }
 
     pub fn triggers_installed(&self) -> bool {

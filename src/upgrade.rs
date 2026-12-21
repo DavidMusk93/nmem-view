@@ -116,6 +116,17 @@ pub fn read_pending(dir: &Path) -> Result<Option<PendingUpgrade>> {
 
 /// Verify the staged binary and atomically install it over `target`.
 pub fn apply(pending: &PendingUpgrade, target: &Path) -> Result<String> {
+    // The 60s poller and the admin API can both apply the same staged artifact;
+    // serialise them so the loser reports "already applied" instead of a bogus
+    // chmod/rename failure for a file the winner renamed away (2026-12-21).
+    static APPLY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = APPLY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !pending.binary.exists() {
+        // Another caller consumed the staging area while we waited on the lock.
+        return Ok(pending.version.clone());
+    }
     let bytes = std::fs::read(&pending.binary)
         .with_context(|| format!("reading staged binary {}", pending.binary.display()))?;
     let digest = hex_digest(&bytes);

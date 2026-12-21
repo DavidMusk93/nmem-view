@@ -601,6 +601,66 @@ async fn idle_session_expires_and_activity_renews_it() {
         "absolute session cap must win over activity"
     );
 }
+#[tokio::test]
+async fn health_snapshot_reads_the_cached_freshness_only() {
+    // The newest-write aggregate is a table scan on a cold cache; the probe must
+    // read the cache and never run it. `refresh_newest_write_cache` is what the
+    // background watcher calls.
+    let dir = tempdir().unwrap();
+    let edge_path = dir.path().join("store.sqlite3");
+    seed_demo_db(&edge_path, true).unwrap();
+    let edge_db = EdgeDb::open(&edge_path, false).unwrap();
+
+    let before = edge_db.health_snapshot().unwrap();
+    assert_eq!(
+        before.newest_write_at_unix_ms, None,
+        "the snapshot must not run the aggregate itself"
+    );
+
+    edge_db.refresh_newest_write_cache();
+    let after = edge_db.health_snapshot().unwrap();
+    assert!(
+        after.newest_write_at_unix_ms.is_some(),
+        "the cached value should be served once warmed"
+    );
+    assert_eq!(
+        after.newest_write_at_unix_ms,
+        edge_db.newest_write_at_cached()
+    );
+}
+
+#[tokio::test]
+async fn reapplying_a_consumed_artifact_is_idempotent() {
+    // The upgrade poller and the admin API can race on the same staged artifact.
+    // The loser must report success for the version the winner installed, not a
+    // chmod/rename error for a file that no longer exists.
+    use nmem_view::upgrade;
+
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("nmem-view");
+    std::fs::write(&target, b"old-binary").unwrap();
+    let staged = dir.path().join("nmem-view-abc");
+    std::fs::write(&staged, b"new-binary").unwrap();
+    let digest: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(b"new-binary")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    std::fs::write(
+        dir.path().join("MANIFEST"),
+        format!("version=abc\nsha256={digest}\nbinary=nmem-view-abc\n"),
+    )
+    .unwrap();
+
+    let pending = upgrade::read_pending(dir.path()).unwrap().unwrap();
+    assert_eq!(upgrade::apply(&pending, &target).unwrap(), "abc");
+    // Same PendingUpgrade, applied twice (the poller lost the race).
+    assert_eq!(upgrade::apply(&pending, &target).unwrap(), "abc");
+    assert_eq!(std::fs::read(&target).unwrap(), b"new-binary");
+}
+
 #[test]
 fn upgrade_manifest_is_verified_before_replacing_the_binary() {
     use nmem_view::upgrade;

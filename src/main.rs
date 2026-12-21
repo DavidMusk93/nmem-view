@@ -137,6 +137,8 @@ async fn main() -> Result<()> {
             );
             let state_db = StateDb::open(&cfg.state_db)?;
             let (events_tx, _) = broadcast::channel::<ChangeEvent>(256);
+            // Warm the newest-write cache the health probe reads.
+            edge_db.refresh_newest_write_if_due();
             let _watcher_handle = spawn_db_watcher(edge_db.clone(), cfg.poll_ms, events_tx.clone());
 
             let upgrade_runtime = UpgradeRuntime {

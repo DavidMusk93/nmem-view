@@ -40,6 +40,10 @@ pub fn spawn_db_watcher(
                 }
             }
 
+            // Keep the health probe's newest-write value warm without ever
+            // running that aggregate on the request path (see `health_snapshot`).
+            db.refresh_newest_write_if_due();
+
             let db_clone = db.clone();
             let seq = last_seq;
             let gen_val = last_gen;
