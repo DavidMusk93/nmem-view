@@ -14,8 +14,23 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the newest-write timestamp may be reused before the background
 /// watcher refreshes it. The probe must never run that aggregate itself.
 const NEWEST_WRITE_TTL: Duration = Duration::from_secs(60);
-/// `(refreshed_at, newest_write_at_unix_ms)`
-type NewestWriteCache = Arc<StdMutex<Option<(Instant, Option<i64>)>>>;
+/// Retry gap after a failed refresh (busy/locked store, cold cache).
+const NEWEST_WRITE_RETRY: Duration = Duration::from_secs(15);
+/// Background-computed newest-write timestamp.
+///
+/// The aggregate is `MAX(COALESCE(updated_at, created_at))` over
+/// `canonical_objects` — measured at **19s** on this deployment's cold page cache.
+/// So it is never run on the request path, and a failed refresh must *keep* the
+/// last known value instead of replacing it with "unknown" (2026-12-21: a 5s
+/// busy_timeout lost the race and health reported `null` forever).
+#[derive(Debug, Default)]
+struct NewestWriteState {
+    value: Option<i64>,
+    refreshed_at: Option<Instant>,
+    retry_at: Option<Instant>,
+}
+
+type NewestWriteCache = Arc<StdMutex<NewestWriteState>>;
 /// Wall-clock ceiling for one full-scan list request. SQLite aborts the
 /// statement once the deadline passes, so a cold page cache degrades the request
 /// instead of pinning a blocking thread for hours (2026-12-21 outage).
@@ -236,7 +251,7 @@ impl EdgeDb {
             full_scan_gate: Arc::new(StdMutex::new(())),
             full_scan_deadline: Some(DEFAULT_FULL_SCAN_DEADLINE),
             full_scan_progress_ops: 10_000,
-            newest_write_cache: Arc::new(StdMutex::new(None)),
+            newest_write_cache: Arc::new(StdMutex::new(NewestWriteState::default())),
             newest_write_busy: Arc::new(AtomicBool::new(false)),
         };
         if !readonly {
@@ -350,17 +365,30 @@ impl EdgeDb {
         self.newest_write_cache
             .lock()
             .ok()
-            .and_then(|guard| guard.as_ref().and_then(|(_, value)| *value))
+            .and_then(|guard| guard.value)
     }
 
     /// Refresh the cached timestamp now (blocking; call from a blocking thread).
     pub fn refresh_newest_write_cache(&self) {
-        if let Ok(Some(value)) = self.newest_write_at() {
-            if let Ok(mut guard) = self.newest_write_cache.lock() {
-                *guard = Some((Instant::now(), Some(value)));
+        let outcome = self.newest_write_at();
+        let Ok(mut guard) = self.newest_write_cache.lock() else {
+            return;
+        };
+        match outcome {
+            Ok(value) => {
+                guard.value = value;
+                guard.refreshed_at = Some(Instant::now());
+                guard.retry_at = None;
             }
-        } else if let Ok(mut guard) = self.newest_write_cache.lock() {
-            *guard = Some((Instant::now(), None));
+            Err(error) => {
+                // Keep whatever we already knew: "unknown" is worse than "a bit old",
+                // and the probe must not oscillate on a busy/locked store.
+                tracing::warn!(
+                    error = %error,
+                    "newest-write refresh failed; keeping the last known value"
+                );
+                guard.retry_at = Some(Instant::now() + NEWEST_WRITE_RETRY);
+            }
         }
     }
 
@@ -368,10 +396,17 @@ impl EdgeDb {
     /// no refresh is already running. Never blocks the caller.
     pub fn refresh_newest_write_if_due(&self) {
         let due = match self.newest_write_cache.lock() {
-            Ok(guard) => guard
-                .as_ref()
-                .map(|(at, _)| at.elapsed() >= NEWEST_WRITE_TTL)
-                .unwrap_or(true),
+            Ok(guard) => {
+                let retry_allowed = guard
+                    .retry_at
+                    .map(|at| Instant::now() >= at)
+                    .unwrap_or(true);
+                let fresh = guard
+                    .refreshed_at
+                    .map(|at| at.elapsed() < NEWEST_WRITE_TTL)
+                    .unwrap_or(false);
+                retry_allowed && !fresh
+            }
             Err(_) => false,
         };
         if !due || self.newest_write_busy.swap(true, Ordering::AcqRel) {
