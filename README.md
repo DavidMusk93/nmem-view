@@ -101,6 +101,36 @@ hanging — a probe must be able to distinguish "slow disk" from "process dead".
 Filtered list requests (`unit_type` / `evolution_status`) take the full-scan path,
 are serialised, and are interrupted at the deadline with `503` + `Retry-After: 3`.
 
+## Liveness watchdog
+
+`systemd` says `active` as soon as the process exists, so a replica stuck in a
+blocking read looked healthy for 41h (2026-12-21) while every API call hung. The
+watchdog exists for exactly that gap:
+
+```text
+ every 60s (systemd timer)
+   probe GET <listen><base>/api/health   (5s timeout)
+     ├─ 200          → healthy               (strikes = 0)
+     ├─ 503, fast    → degraded, slow disk   (strikes = 0: a restart cannot fix the disk)
+     ├─ timeout/refused/empty reply, or accept backlog > 5
+     │                → strikes += 1; at 3 → restart the unit, then prove http=200
+     └─ unit not active → leave it to systemd (Restart=always), just log
+```
+
+Install on the host that runs the service:
+
+```bash
+install -m 0755 scripts/nmem-view-watchdog /usr/local/bin/nmem-view-watchdog
+install -m 0644 scripts/nmem-view-watchdog.service /etc/systemd/system/
+install -m 0644 scripts/nmem-view-watchdog.timer   /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now nmem-view-watchdog.timer
+/usr/local/bin/nmem-view-watchdog --dry-run   # decision without side effects
+/usr/local/bin/nmem-view-watchdog --status    # strikes / last action
+```
+
+State and logs live in `/var/lib/nmem-view/watchdog.{state,log}`. Undo:
+`systemctl disable --now nmem-view-watchdog.timer && rm /etc/systemd/system/nmem-view-watchdog.*`.
+
 ## Sessions
 
 Login is TOTP, but the cookie follows an idle-session model rather than a fixed

@@ -1,0 +1,13 @@
+[Unit]
+Description=nmem-view liveness watchdog (restart after 3 unresponsive probes)
+Documentation=https://github.com/DavidMusk93/nmem-view
+After=nmem-view.service
+ConditionPathExists=/usr/local/bin/nmem-view-watchdog
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nmem-view-watchdog
+# A probe must never pile up: one run holds /var/lib/nmem-view/watchdog.lock.
+TimeoutStartSec=60
+Nice=5
+IOSchedulingClass=idle

@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# nmem-view liveness watchdog (d2).
+#
+# 2026-12-21: the service reported `active` for 41h while every API call hung —
+# 9 tokio workers blocked in uninterruptible SQLite reads on a loop-mounted
+# store, accept backlog full. Restarting fixed it in one second. This watchdog
+# exists to notice that state without a human.
+#
+# What counts as "needs a restart":
+#   * the probe does not answer at all (curl timeout / connection refused /
+#     empty reply), or
+#   * the accept backlog has queued connections nobody picks up.
+# What does NOT count:
+#   * HTTP 200 — healthy.
+#   * HTTP 503 — the replica answered *fast* and said "degraded" (slow disk).
+#     Restarting cannot fix a slow disk, so restarting would only add churn.
+#
+# Usage:
+#   nmem-view-watchdog            # one probe (invoked by the systemd timer)
+#   nmem-view-watchdog --dry-run  # same decision, never restarts
+#   nmem-view-watchdog --status   # print state and exit
+#   nmem-view-watchdog --reset    # clear the strike counter
+#
+# Undo: systemctl disable --now nmem-view-watchdog.timer
+set -uo pipefail
+
+ENV_FILE=${ENV_FILE:-/etc/nmem-view/env}
+UNIT=${UNIT:-nmem-view}
+STATE_DIR=${STATE_DIR:-/var/lib/nmem-view}
+STATE_FILE="$STATE_DIR/watchdog.state"
+LOG_FILE=${LOG_FILE:-$STATE_DIR/watchdog.log}
+THRESHOLD=${THRESHOLD:-3}
+CURL_TIMEOUT=${CURL_TIMEOUT:-5}
+BACKLOG_LIMIT=${BACKLOG_LIMIT:-5}
+
+mode=run
+case "${1:-}" in
+  --dry-run) mode=dry ;;
+  --status) mode=status ;;
+  --reset) mode=reset ;;
+  "") ;;
+  *) echo "usage: $0 [--dry-run|--status|--reset]" >&2; exit 2 ;;
+esac
+
+log() {
+  local msg="$*"
+  printf '%s %s\n' "$(date -Is)" "$msg" | tee -a "$LOG_FILE" >/dev/null
+  logger -t nmem-view-watchdog -- "$msg" 2>/dev/null || true
+}
+
+read_env() { awk -F= -v k="$1" '$1 == k {sub(/^[^=]*=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null; }
+
+listen=$(read_env NMEM_VIEW_LISTEN)
+prefix=$(read_env NMEM_VIEW_BASE_PATH)
+[ -n "$listen" ] || { log "FATAL: NMEM_VIEW_LISTEN missing from $ENV_FILE"; exit 2; }
+port=${listen##*:}
+url="http://$listen${prefix:-}/api/health"
+
+state_strikes() { awk -F= '$1 == "strikes" {print $2; found=1} END {if (!found) print 0}' "$STATE_FILE" 2>/dev/null; }
+state_last() { awk -F= '$1 == "last_action" {sub(/^[^=]*=/, ""); print; exit}' "$STATE_FILE" 2>/dev/null; }
+
+write_state() { # strikes, verdict
+  printf 'strikes=%s\nlast_verdict=%s\nlast_check=%s\nlast_action=%s\n' \
+    "$1" "$2" "$(date -Is)" "${3:-$(state_last)}" > "$STATE_FILE"
+}
+
+# --dry-run must be side-effect free apart from the log line.
+persist() {
+  [ "$mode" = dry ] && return 0
+  write_state "$@"
+}
+
+if [ "$mode" = status ]; then
+  printf 'url=%s\nstrikes=%s\nthreshold=%s\nlast_check=%s\nlast_action=%s\nstate_file=%s\n' \
+    "$url" "$(state_strikes)" "$THRESHOLD" \
+    "$(awk -F= '$1 == "last_check" {sub(/^[^=]*=/, ""); print; exit}' "$STATE_FILE" 2>/dev/null)" \
+    "$(state_last)" "$STATE_FILE"
+  exit 0
+fi
+if [ "$mode" = reset ]; then
+  write_state 0 "reset" "strikes reset by operator"
+  echo "strikes reset"
+  exit 0
+fi
+
+install -d -m 0755 "$STATE_DIR"
+exec 9>"$STATE_DIR/watchdog.lock"
+flock -n 9 || { echo "another watchdog run holds the lock"; exit 0; }
+
+verdict=ok
+detail=""
+if ! systemctl is-active --quiet "$UNIT"; then
+  # systemd owns this case (Restart=always); just make it visible.
+  verdict=inactive
+  detail="unit $UNIT is $(systemctl is-active "$UNIT" 2>/dev/null)"
+else
+  backlog=$(ss -lntH "sport = :$port" 2>/dev/null | awk 'NR == 1 {print $2}')
+  code=$(curl -sS -m "$CURL_TIMEOUT" -o /dev/null -w '%{http_code}' "$url" 2>"$STATE_DIR/watchdog.curl.err")
+  rc=$?
+  case "$rc" in
+    0)
+      if [ "${backlog:-0}" -gt "$BACKLOG_LIMIT" ]; then
+        verdict=backlog
+        detail="probe answered $code but accept queue is ${backlog}"
+      else
+        verdict=ok
+        detail="http=$code backlog=${backlog:-0}"
+      fi
+      ;;
+    28) verdict=unresponsive; detail="probe timed out after ${CURL_TIMEOUT}s (no answer)" ;;
+    7) verdict=unresponsive; detail="connection refused on $listen" ;;
+    52 | 56) verdict=unresponsive; detail="empty reply from $listen (curl rc=$rc)" ;;
+    *) verdict=unresponsive; detail="probe failed (curl rc=$rc) $(tr -d '\n' < "$STATE_DIR/watchdog.curl.err")" ;;
+  esac
+fi
+
+strikes=$(state_strikes)
+case "$verdict" in
+  ok)
+    [ "${strikes:-0}" -gt 0 ] && log "recovered: $detail (strikes reset from $strikes)"
+    persist 0 ok ""
+    [ "$mode" = dry ] && echo "OK: $detail"
+    exit 0
+    ;;
+  inactive)
+    persist 0 inactive ""
+    log "not restarting: $detail"
+    [ "$mode" = dry ] && echo "INACTIVE: $detail"
+    exit 0
+    ;;
+esac
+
+strikes=$((strikes + 1))
+if [ "$strikes" -lt "$THRESHOLD" ]; then
+  persist "$strikes" "$verdict" ""
+  log "probe $strikes/$THRESHOLD for $verdict: $detail (no action yet)"
+  [ "$mode" = dry ] && echo "WOULD WAIT: $verdict $strikes/$THRESHOLD — $detail"
+  exit 0
+fi
+
+if [ "$mode" = dry ]; then
+  echo "WOULD RESTART: $verdict after $strikes strikes — $detail"
+  exit 0
+fi
+
+log "restarting $UNIT after $strikes unresponsive probes: $detail"
+before=$(systemctl show "$UNIT" -p MainPID --value)
+systemctl restart "$UNIT"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 1
+  systemctl is-active --quiet "$UNIT" || continue
+  code=$(curl -sS -m "$CURL_TIMEOUT" -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) || code=000
+  case "$code" in
+    200 | 503)
+      after=$(systemctl show "$UNIT" -p MainPID --value)
+      persist 0 ok "restarted pid $before -> $after (http=$code)"
+      log "restart verified: http=$code pid $before -> $after"
+      exit 0
+      ;;
+  esac
+done
+persist "$strikes" "$verdict" "restart issued, not verified"
+log "restart issued but probe still failing after 10s"
+exit 1
