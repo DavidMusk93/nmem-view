@@ -6,9 +6,51 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex as StdMutex, TryLockError};
+use std::time::{Duration, Instant};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Wall-clock ceiling for one full-scan list request. SQLite aborts the
+/// statement once the deadline passes, so a cold page cache degrades the request
+/// instead of pinning a blocking thread for hours (2026-12-21 outage).
+pub const DEFAULT_FULL_SCAN_DEADLINE: Duration = Duration::from_secs(20);
+/// The delta lane keeps its cursors in `store_metadata`; health reports them.
+pub const HEALTH_METADATA_KEYS: &[&str] = &[
+    "ostore_cursor",
+    "ostore_base",
+    "ostore_applied_at_unix_ms",
+    "ostore_last_attempt_unix_ms",
+    "ostore_last_error",
+];
+
+/// A full-scan list request was rejected because another one is already running.
+///
+/// One scan reads most of the store on a cold cache; letting them pile up starves
+/// the disk and every other query behind it.
+#[derive(Debug)]
+pub struct ScanBusy;
+
+impl std::fmt::Display for ScanBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "another filtered scan is already running")
+    }
+}
+
+impl std::error::Error for ScanBusy {}
+
+/// A full-scan list request exceeded its wall-clock deadline and was interrupted.
+#[derive(Debug)]
+pub struct ScanTimeout {
+    pub deadline: Duration,
+}
+
+impl std::fmt::Display for ScanTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "filtered scan exceeded {:?}", self.deadline)
+    }
+}
+
+impl std::error::Error for ScanTimeout {}
 const EVENT_RETENTION_LIMIT: i64 = 2000;
 
 /// Relations that express immutable evolution / replacement from a newer memory to an older one.
@@ -162,6 +204,13 @@ pub struct EdgeDb {
     readonly: bool,
     triggers_installed: bool,
     search_installed: bool,
+    /// Single-flight gate for the expensive full-scan path (see [`ScanBusy`]).
+    full_scan_gate: Arc<StdMutex<()>>,
+    /// Deadline handed to SQLite's progress handler; `None` disables it.
+    full_scan_deadline: Option<Duration>,
+    /// vm-step granularity of the deadline check (tests shrink it so a tiny
+    /// fixture still trips the interrupt).
+    full_scan_progress_ops: i32,
 }
 
 impl EdgeDb {
@@ -175,6 +224,9 @@ impl EdgeDb {
             readonly,
             triggers_installed: false,
             search_installed: false,
+            full_scan_gate: Arc::new(StdMutex::new(())),
+            full_scan_deadline: Some(DEFAULT_FULL_SCAN_DEADLINE),
+            full_scan_progress_ops: 10_000,
         };
         if !readonly {
             match db.install_triggers() {
@@ -230,6 +282,54 @@ impl EdgeDb {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Override the full-scan deadline (tests, or a deployment that wants a
+    /// tighter ceiling). `None` lets scans run to completion.
+    pub fn with_full_scan_deadline(mut self, deadline: Option<Duration>) -> Self {
+        self.full_scan_deadline = deadline;
+        self
+    }
+
+    /// vm-step granularity of the deadline check (tests only).
+    pub fn with_full_scan_progress_ops(mut self, ops: i32) -> Self {
+        self.full_scan_progress_ops = ops.max(1);
+        self
+    }
+
+    /// Everything `/api/health` needs, gathered on **one** read-only connection.
+    ///
+    /// The previous handler opened a fresh connection per field and ran a
+    /// `MAX(updated_at)` aggregate every time; on a cold cache that is a table
+    /// scan, and paying it on a tokio worker is what let one slow disk wedge the
+    /// whole UI instead of just answering "degraded".
+    pub fn health_snapshot(&self) -> Result<HealthSnapshot> {
+        let conn = self.connect_ro()?;
+        let store_generation = read_store_generation(&conn);
+        let event_seq = if self.triggers_installed {
+            conn.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM nmem_view_events",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+        } else {
+            0
+        };
+        let mut metadata = HashMap::new();
+        for key in HEALTH_METADATA_KEYS {
+            if let Some(value) = read_metadata_value(&conn, key) {
+                metadata.insert((*key).to_string(), value);
+            }
+        }
+        Ok(HealthSnapshot {
+            event_seq,
+            store_generation,
+            triggers_installed: self.triggers_installed,
+            search_installed: self.search_installed,
+            newest_write_at_unix_ms: read_newest_write(&conn),
+            metadata,
+        })
     }
 
     pub fn triggers_installed(&self) -> bool {
@@ -625,7 +725,7 @@ impl EdgeDb {
                 .map(str::trim)
                 .is_some_and(|s| !s.is_empty() && s != "all");
         if needs_post_filter {
-            return self.list_memories_full_scan(&conn, query, store_generation);
+            return self.run_full_scan(&conn, query, store_generation);
         }
 
         let limit = query.limit.clamp(1, 200) as i64;
@@ -728,6 +828,42 @@ impl EdgeDb {
 
     /// Fallback for filters that need the whole result set (unit_type / evolution
     /// status): scan, decorate, filter and page in memory.
+    /// Runs the full-scan path under a single-flight gate and a wall-clock
+    /// deadline.
+    ///
+    /// Both guards exist because of the 2026-12-21 outage: a client polling a
+    /// filtered list every second started a new multi-hundred-MB scan before the
+    /// previous one finished, every scan held a blocking thread on the loop-backed
+    /// SQLite file, and the replica stopped answering entirely.
+    fn run_full_scan(
+        &self,
+        conn: &Connection,
+        query: &MemoryListQuery,
+        store_generation: i64,
+    ) -> Result<MemoryListResponse> {
+        let _gate = match self.full_scan_gate.try_lock() {
+            Ok(guard) => guard,
+            // A panic while holding the gate must not disable scans forever.
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                tracing::warn!("rejected full-scan list request: another scan is in flight");
+                return Err(anyhow::Error::new(ScanBusy));
+            }
+        };
+        let deadline = self.full_scan_deadline;
+        if let Some(deadline) = deadline {
+            let started = Instant::now();
+            // SQLite calls this every 10k vm steps; returning true raises
+            // SQLITE_INTERRUPT, which becomes a retryable 503 below.
+            conn.progress_handler(
+                self.full_scan_progress_ops,
+                Some(move || started.elapsed() >= deadline),
+            );
+        }
+        self.list_memories_full_scan(conn, query, store_generation)
+            .map_err(|err| full_scan_error(err, deadline))
+    }
+
     fn list_memories_full_scan(
         &self,
         conn: &Connection,
@@ -1044,6 +1180,36 @@ impl RelationshipIndex {
         }
         out
     }
+}
+
+/// One-connection view of everything `/api/health` reports.
+#[derive(Clone, Debug, Default)]
+pub struct HealthSnapshot {
+    pub event_seq: i64,
+    pub store_generation: i64,
+    pub triggers_installed: bool,
+    pub search_installed: bool,
+    pub newest_write_at_unix_ms: Option<i64>,
+    pub metadata: HashMap<String, String>,
+}
+
+impl HealthSnapshot {
+    pub fn metadata(&self, key: &str) -> Option<&str> {
+        self.metadata.get(key).map(String::as_str)
+    }
+}
+
+/// Map SQLite's `SQLITE_INTERRUPT` (raised by our progress handler) to a typed
+/// timeout so the handler can answer a retryable 503 instead of a 500.
+fn full_scan_error(err: anyhow::Error, deadline: Option<Duration>) -> anyhow::Error {
+    if let Some(rusqlite::Error::SqliteFailure(code, _)) = err.downcast_ref::<rusqlite::Error>() {
+        if code.code == rusqlite::ErrorCode::OperationInterrupted {
+            return anyhow::Error::new(ScanTimeout {
+                deadline: deadline.unwrap_or_default(),
+            });
+        }
+    }
+    err
 }
 
 /// Newest write timestamp across memories (cheap: one aggregate, 26k rows).

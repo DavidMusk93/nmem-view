@@ -131,6 +131,13 @@ pub struct ServeConfig {
     /// Fallback poll interval in milliseconds for DB change detection
     #[arg(long, env = "NMEM_VIEW_POLL_MS", default_value_t = 1000)]
     pub poll_ms: u64,
+
+    /// Wall-clock ceiling in seconds for one filtered (full-scan) list request.
+    /// SQLite interrupts the statement when it passes, so the API answers a
+    /// retryable 503 instead of holding a thread on a cold page cache. `0`
+    /// disables the deadline.
+    #[arg(long, env = "NMEM_VIEW_FULL_SCAN_DEADLINE_SECS", default_value_t = 20)]
+    pub full_scan_deadline_secs: u64,
 }
 
 impl ServeConfig {

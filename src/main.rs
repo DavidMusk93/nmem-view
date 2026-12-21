@@ -10,6 +10,7 @@ use nmem_view::upgrade::{self, UpgradeRuntime};
 use nmem_view::watcher::spawn_db_watcher;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
 
@@ -130,7 +131,10 @@ async fn main() -> Result<()> {
                 nmem_view::auth::decode_base32_secret(sec)?;
             }
 
-            let edge_db = EdgeDb::open(&cfg.db_path, cfg.db_readonly)?;
+            let edge_db = EdgeDb::open(&cfg.db_path, cfg.db_readonly)?.with_full_scan_deadline(
+                (cfg.full_scan_deadline_secs > 0)
+                    .then(|| Duration::from_secs(cfg.full_scan_deadline_secs)),
+            );
             let state_db = StateDb::open(&cfg.state_db)?;
             let (events_tx, _) = broadcast::channel::<ChangeEvent>(256);
             let _watcher_handle = spawn_db_watcher(edge_db.clone(), cfg.poll_ms, events_tx.clone());

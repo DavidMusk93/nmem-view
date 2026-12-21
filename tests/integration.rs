@@ -451,6 +451,83 @@ async fn sub_path_deployment_routes_under_prefix_only() {
 }
 
 #[tokio::test]
+async fn filtered_scan_budget_answers_retryable_503() {
+    // A filtered list needs the full-scan path; on a cold page cache that reads
+    // most of the store (2026-12-21: this is what wedged the replica). The scan
+    // now has a deadline and answers 503 + Retry-After instead of hanging.
+    let dir = tempdir().unwrap();
+    let edge_path = dir.path().join("store.sqlite3");
+    let state_path = dir.path().join("state.sqlite3");
+    seed_demo_db(&edge_path, true).unwrap();
+    let edge_db = EdgeDb::open(&edge_path, false)
+        .unwrap()
+        .with_full_scan_deadline(Some(std::time::Duration::ZERO))
+        .with_full_scan_progress_ops(1);
+    let state_db = StateDb::open(&state_path).unwrap();
+    let (events_tx, _) = broadcast::channel::<ChangeEvent>(64);
+    let app = build_router(
+        AppState {
+            edge_db: edge_db.clone(),
+            state_db,
+            totp_secret: None,
+            session_ttl_hours: 24,
+            session_idle_minutes: 60,
+            session_renew_secs: 300,
+            secure_cookie: false,
+            public_url: None,
+            events_tx,
+            failed_logins: Arc::new(Mutex::new(VecDeque::new())),
+            upgrade: nmem_view::upgrade::UpgradeRuntime {
+                dir: None,
+                token: None,
+                poll_seconds: 0,
+                target: std::path::PathBuf::from("/tmp/nmem-view-test-binary"),
+            },
+            sse_enabled: false,
+        },
+        "",
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/memories?unit_type=fact")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("3")
+    );
+    let body = json_body(resp).await;
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("budget"),
+        "unexpected error body: {body}"
+    );
+
+    // The paged path is untouched by the gate.
+    let paged = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/memories?limit=1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(paged.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn idle_session_expires_and_activity_renews_it() {
     use nmem_view::edge_db::unix_ms_now;
     use nmem_view::state_db::StateDb;

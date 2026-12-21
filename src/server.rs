@@ -1,5 +1,5 @@
 use crate::auth::verify_totp;
-use crate::edge_db::{unix_ms_now, ChangeEvent, EdgeDb, MemoryListQuery};
+use crate::edge_db::{unix_ms_now, ChangeEvent, EdgeDb, MemoryListQuery, ScanBusy, ScanTimeout};
 use crate::state_db::{ShareConsumeOutcome, ShareLinkRecord, StateDb};
 use crate::upgrade::{self, UpgradeRuntime};
 use axum::extract::{Path, Query, State};
@@ -25,6 +25,11 @@ use tower_http::trace::TraceLayer;
 const SESSION_COOKIE_NAME: &str = "nmem_view_session";
 const MAX_LOGIN_ATTEMPTS_PER_WINDOW: usize = 8;
 const LOGIN_WINDOW: Duration = Duration::from_secs(300);
+/// A health probe must always answer. The UI polls it, the d2 watchdog treats it
+/// as the liveness signal, and a replica stuck on a slow disk must look
+/// "degraded" instead of hanging (2026-12-21: 9 tokio workers wedged in SQLite
+/// page faults left the process `active` but unreachable for 41h).
+const HEALTH_DB_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Embed)]
 #[folder = "web/dist"]
@@ -280,31 +285,64 @@ fn api_err(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Erro
     (status, Json(ErrorBody { error: msg.into() }))
 }
 
-async fn health(State(state): State<AppState>) -> impl IntoResponse {
-    let (seq, store_gen) = state.edge_db.current_watermark().unwrap_or((0, 0));
-    // The delta lane is the freshness path; the owner transports behind
-    // `edge_sync` are only the fallback, so a degraded transport must not be
-    // reported as a stale graph when the lane's cursor is current.
+async fn health(State(state): State<AppState>) -> Response {
+    // Everything the probe reads happens on one blocking connection, off the
+    // reactor, under a hard budget. The old body opened ~8 read-only connections
+    // inline and ran a table-scanning aggregate per request.
+    let db = state.edge_db.clone();
+    let snapshot = tokio::time::timeout(
+        HEALTH_DB_BUDGET,
+        tokio::task::spawn_blocking(move || db.health_snapshot()),
+    )
+    .await;
+
+    let snapshot = match snapshot {
+        Ok(Ok(Ok(snapshot))) => Some(snapshot),
+        Ok(Ok(Err(err))) => {
+            tracing::warn!(error = %err, "health: replica snapshot failed");
+            None
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "health: replica snapshot task failed");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                budget_ms = HEALTH_DB_BUDGET.as_millis(),
+                "health: replica snapshot exceeded its budget"
+            );
+            None
+        }
+    };
+
+    let Some(snapshot) = snapshot else {
+        let mut resp = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "degraded",
+                "db": "unavailable",
+                "db_budget_ms": HEALTH_DB_BUDGET.as_millis(),
+                "auth_enabled": state.auth_enabled(),
+                "version": upgrade::installed_version(),
+                "upgrade_watching": state.upgrade.dir.is_some(),
+            })),
+        )
+            .into_response();
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        return resp;
+    };
+
     let delta_lane = crate::delta_lane::status(
-        state.edge_db.metadata_value("ostore_cursor").ok().flatten(),
-        state.edge_db.metadata_value("ostore_base").ok().flatten(),
-        state
-            .edge_db
-            .metadata_value("ostore_applied_at_unix_ms")
-            .ok()
-            .flatten()
+        snapshot.metadata("ostore_cursor").map(str::to_string),
+        snapshot.metadata("ostore_base").map(str::to_string),
+        snapshot
+            .metadata("ostore_applied_at_unix_ms")
             .and_then(|value| value.parse::<i64>().ok()),
-        state
-            .edge_db
-            .metadata_value("ostore_last_attempt_unix_ms")
-            .ok()
-            .flatten()
+        snapshot
+            .metadata("ostore_last_attempt_unix_ms")
             .and_then(|value| value.parse::<i64>().ok()),
-        state
-            .edge_db
-            .metadata_value("ostore_last_error")
-            .ok()
-            .flatten(),
+        snapshot.metadata("ostore_last_error").map(str::to_string),
         crate::delta_lane::now_unix(),
     );
     let mut edge_sync = crate::edge_sync::status().await;
@@ -315,11 +353,13 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
     }
     Json(serde_json::json!({
         "status": "ok",
-        "triggers_installed": state.edge_db.triggers_installed(),
-        "search_installed": state.edge_db.search_installed(),
-        "event_seq": seq,
-        "store_generation": store_gen,
-        "newest_write_at_unix_ms": state.edge_db.newest_write_at().unwrap_or(None),
+        "db": "ok",
+        "db_budget_ms": HEALTH_DB_BUDGET.as_millis(),
+        "triggers_installed": snapshot.triggers_installed,
+        "search_installed": snapshot.search_installed,
+        "event_seq": snapshot.event_seq,
+        "store_generation": snapshot.store_generation,
+        "newest_write_at_unix_ms": snapshot.newest_write_at_unix_ms,
         "auth_enabled": state.auth_enabled(),
         "version": upgrade::installed_version(),
         "session_idle_minutes": state.session_idle_minutes,
@@ -329,6 +369,30 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
         "edge_sync": edge_sync,
         "delta_lane": delta_lane,
     }))
+    .into_response()
+}
+
+/// Map the guarded full-scan outcomes to a retryable 503: the client should back
+/// off, not queue more scans behind a slow disk.
+fn full_scan_response(err: anyhow::Error) -> Response {
+    let message = if err.downcast_ref::<ScanTimeout>().is_some() {
+        "filtered scan exceeded its time budget; narrow the filters or retry shortly"
+    } else if err.downcast_ref::<ScanBusy>().is_some() {
+        "another filtered scan is already running; retry in a few seconds"
+    } else {
+        "could not run the filtered scan"
+    };
+    tracing::warn!(error = %err, "list_memories: full scan did not complete");
+    let mut resp = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(ErrorBody {
+            error: message.into(),
+        }),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("3"));
+    resp
 }
 
 async fn auth_status(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
@@ -462,7 +526,7 @@ async fn list_memories(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<MemoriesQueryParams>,
-) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
     require_auth(&state, &headers)?;
     let tags = params
         .tags
@@ -481,10 +545,12 @@ async fn list_memories(
         offset: params.offset.unwrap_or(0),
     };
     let db = state.edge_db.clone();
-    let result = tokio::task::spawn_blocking(move || db.list_memories(&query))
-        .await
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let outcome = tokio::task::spawn_blocking(move || db.list_memories(&query)).await;
+    let result = match outcome {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => return Ok(full_scan_response(err)),
+        Err(join) => return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, join.to_string())),
+    };
     let store_generation = result.store_generation;
     let mut resp = Json(result).into_response();
     resp.headers_mut().insert(
@@ -800,7 +866,20 @@ async fn sse_events(
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let rx = state.events_tx.subscribe();
-    let (watermark_seq, store_gen) = state.edge_db.current_watermark().unwrap_or((0, 0));
+    // Connection setup reads the replica twice; keep it off the reactor and
+    // bounded so a slow disk cannot pin a worker per SSE client.
+    let db = state.edge_db.clone();
+    let (watermark_seq, store_gen, newest_write_at) = tokio::time::timeout(
+        HEALTH_DB_BUDGET,
+        tokio::task::spawn_blocking(move || {
+            let (seq, store_gen) = db.current_watermark().unwrap_or((0, 0));
+            let newest = db.newest_write_at().unwrap_or(None);
+            (seq, store_gen, newest)
+        }),
+    )
+    .await
+    .map(|joined| joined.unwrap_or((0, 0, None)))
+    .unwrap_or((0, 0, None));
     let last_event_id = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
@@ -814,7 +893,7 @@ async fn sse_events(
             serde_json::json!({
                     "seq": watermark_seq,
                     "store_generation": store_gen,
-            "newest_write_at_unix_ms": state.edge_db.newest_write_at().unwrap_or(None),
+            "newest_write_at_unix_ms": newest_write_at,
                 })
             .to_string(),
         ))];
@@ -829,7 +908,7 @@ async fn sse_events(
                                     "reason": "missed_events_on_reconnect",
                                     "seq": watermark_seq,
                                     "store_generation": store_gen,
-                    "newest_write_at_unix_ms": state.edge_db.newest_write_at().unwrap_or(None),
+                    "newest_write_at_unix_ms": newest_write_at,
                                 })
                     .to_string(),
                 )));

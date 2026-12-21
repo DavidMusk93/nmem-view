@@ -90,6 +90,16 @@ NMEM_VIEW_LISTEN=127.0.0.1:8787 \
 | `NMEM_VIEW_SECURE_COOKIE` | `false` | Set `Secure` attribute on session cookie (enable behind HTTPS) |
 | `NMEM_VIEW_PUBLIC_URL` | — | Public base URL prefix for generated share links |
 | `NMEM_VIEW_POLL_MS` | `1000` | Fallback change-detection poll interval in ms |
+| `NMEM_VIEW_FULL_SCAN_DEADLINE_SECS` | `20` | Wall-clock ceiling for one filtered (full-scan) list request; SQLite interrupts it and the API answers a retryable `503` with `Retry-After`. `0` disables. Only one scan runs at a time — a second concurrent one is rejected the same way. |
+
+### Degraded behaviour
+
+`GET /api/health` answers within ~2s or not at all: the replica snapshot runs on a
+blocking thread under a hard budget. When it overruns, the endpoint returns `503`
+with `{"status":"degraded","db":"unavailable"}` and `Retry-After: 5` instead of
+hanging — a probe must be able to distinguish "slow disk" from "process dead".
+Filtered list requests (`unit_type` / `evolution_status`) take the full-scan path,
+are serialised, and are interrupted at the deadline with `503` + `Retry-After: 3`.
 
 ## Sessions
 
